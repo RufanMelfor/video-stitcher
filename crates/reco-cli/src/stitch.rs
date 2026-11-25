@@ -38,6 +38,13 @@ pub struct StitchArgs<'a> {
     pub overlap_view: Option<&'a str>,
     /// `--overlap-opacity`.
     pub overlap_opacity: f32,
+    /// `--full-panorama` margin in degrees. See
+    /// `reco_io::stitch_job::StitchJob::full_panorama`.
+    pub full_panorama: Option<f32>,
+    /// `--full-panorama-vertical` (validated by clap): "perspective" or "angle".
+    pub full_panorama_vertical: &'a str,
+    /// `--full-panorama-crop-bottom` in degrees.
+    pub full_panorama_crop_bottom: f32,
     /// Manual seam nudge. See `reco_core::calibration::Topology::seam_offset`.
     pub seam_offset: f32,
     /// Disable auto exposure/color matching at the seam. See
@@ -314,6 +321,27 @@ pub fn run_stitch(args: StitchArgs<'_>, interrupted: &Arc<AtomicBool>) -> anyhow
         job = job.overlap_view(OverlapView {
             mode,
             opacity: args.overlap_opacity,
+        });
+    }
+    if let Some(margin) = args.full_panorama {
+        if args.model_path.is_some() {
+            anyhow::bail!(
+                "--full-panorama shows one fixed frame, so AI tracking (--model) has nothing to steer; drop one of the two"
+            );
+        }
+        if !(0.0..=30.0).contains(&margin) {
+            anyhow::bail!("--full-panorama margin must be 0 to 30 degrees, got {margin}");
+        }
+        use reco_core::render::cylindrical::VerticalMapping;
+        let vertical = match args.full_panorama_vertical {
+            "angle" => VerticalMapping::Angle,
+            "transverse" => VerticalMapping::Transverse,
+            _ => VerticalMapping::Perspective,
+        };
+        job = job.full_panorama(reco_core::render::cylindrical::FitOptions {
+            vertical,
+            margin_deg: margin,
+            crop_bottom_deg: args.full_panorama_crop_bottom,
         });
     }
     if let Some(t) = args.start_time {

@@ -79,6 +79,9 @@ pub struct StitchJob {
     show_seam_line: bool,
     /// Debug overlap view (ghost / difference) - see `Self::overlap_view`.
     overlap_view: Option<reco_core::render::renderer::OverlapView>,
+    /// Fixed cylindrical full-panorama output, framed on the field ROI
+    /// with these framing options - see `Self::full_panorama`.
+    full_panorama: Option<reco_core::render::cylindrical::FitOptions>,
     seam_offset: f32,
     color_match_enabled: bool,
     /// Manual per-camera gamma overrides, independently optional.
@@ -363,6 +366,7 @@ impl StitchJob {
             multiband_blend_enabled: false,
             show_seam_line: false,
             overlap_view: None,
+            full_panorama: None,
             seam_offset: 0.0,
             color_match_enabled: true,
             color_gamma: (None, None),
@@ -655,6 +659,16 @@ impl StitchJob {
     /// `reco_core::render::renderer::OverlapView`. Default: none.
     pub fn overlap_view(mut self, view: reco_core::render::renderer::OverlapView) -> Self {
         self.overlap_view = Some(view);
+        self
+    }
+
+    /// Render one fixed cylindrical frame that shows the whole field
+    /// instead of the perspective viewport, framed on the setup's field
+    /// ROI plus `margin_deg` degrees on every side (0 to 30). The frame
+    /// is widened to the output's aspect ratio, nothing is stretched.
+    /// The run fails if the setup has no field ROI. Default: off.
+    pub fn full_panorama(mut self, opts: reco_core::render::cylindrical::FitOptions) -> Self {
+        self.full_panorama = Some(opts);
         self
     }
 
@@ -1036,6 +1050,24 @@ impl StitchJob {
         // Same reasoning as show_seam_line above: debug-only runtime state.
         if let Some(view) = self.overlap_view {
             session.core_mut().set_overlap_view(view);
+        }
+        if let Some(opts) = self.full_panorama {
+            let frame = session
+                .core()
+                .fit_full_panorama(opts)
+                .map_err(|e| StitchError::Other(format!("full panorama: {e}")))?;
+            let (e_lo, e_hi) = frame.elevation_range_deg();
+            tracing::info!(
+                "Full panorama: cylindrical frame {:.1} deg wide, elevation {e_lo:.1} to {e_hi:.1} deg, yaw {:.1} deg; the ROI alone needs a {:.2}:1 output, this output is {:.2}:1 ({opts:?})",
+                (2.0 * frame.half_span).to_degrees(),
+                frame.yaw.to_degrees(),
+                frame.natural_aspect,
+                frame.aspect(),
+            );
+            session
+                .core_mut()
+                .set_cylindrical_output(Some(frame))
+                .map_err(|e| StitchError::Other(format!("full panorama: {e}")))?;
         }
 
         session.telemetry_mut().set_gpu_name(gpu_name.clone());
@@ -1880,6 +1912,14 @@ impl StitchJob {
         );
         let _ = writeln!(out, "Show seam line (debug): {}", self.show_seam_line);
         let _ = writeln!(out, "Overlap view (debug): {:?}", self.overlap_view);
+        let _ = writeln!(
+            out,
+            "Full panorama:        {}",
+            match self.full_panorama {
+                Some(o) => format!("on (cylindrical, {o:?})"),
+                None => "off".to_string(),
+            }
+        );
 
         let _ = writeln!(
             out,

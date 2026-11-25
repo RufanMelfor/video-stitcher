@@ -9,6 +9,7 @@
 mod band_gather;
 #[cfg(feature = "gpu")]
 mod color_match;
+pub mod cylindrical;
 #[cfg(feature = "gpu")]
 pub mod lookahead_downconvert;
 #[cfg(feature = "gpu")]
