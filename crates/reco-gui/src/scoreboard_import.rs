@@ -81,6 +81,10 @@ enum EventKind {
     AddedTime,
     PauseStart,
     PauseEnd,
+    /// Operator-flagged exciting moment that is not a goal. Carries no
+    /// replay state (the scoreboard ignores it); only the highlights
+    /// export reads it - see [`derived_highlight_windows`].
+    Highlight,
     /// `note` and any future/unknown event type - carries no replay state,
     /// kept only so `events.len()` in the GUI summary matches what Match
     /// Logger itself reports.
@@ -214,6 +218,7 @@ pub fn parse(json_text: &str) -> Result<MatchLoggerExport, ImportError> {
             "added_time" => EventKind::AddedTime,
             "pause_start" => EventKind::PauseStart,
             "pause_end" => EventKind::PauseEnd,
+            "highlight" => EventKind::Highlight,
             _ => EventKind::Other,
         };
         let team = match e.team.as_deref() {
@@ -360,16 +365,45 @@ pub fn derived_goal_windows(
     lead_secs: f64,
     trail_secs: f64,
 ) -> Vec<(f64, f64)> {
+    windows_for_kind(export, anchor, EventKind::Goal, lead_secs, trail_secs)
+}
+
+/// Highlight windows for the moments the operator flagged with the Match
+/// Logger's **Highlight** button (`highlight` events): big chances,
+/// saves, a shot against the post - exciting play that is not a goal.
+///
+/// Same shape and rules as [`derived_goal_windows`] (video seconds,
+/// log order, may overlap, negative starts clamped to zero). It takes its
+/// own lead/trail because the two differ: a flagged chance has no
+/// celebration to cover, so it wants a shorter trail than a goal does.
+pub fn derived_highlight_windows(
+    export: &MatchLoggerExport,
+    anchor: &SyncAnchor,
+    lead_secs: f64,
+    trail_secs: f64,
+) -> Vec<(f64, f64)> {
+    windows_for_kind(export, anchor, EventKind::Highlight, lead_secs, trail_secs)
+}
+
+/// One `[start, end)` window per event of `kind`; shared by the goal and
+/// highlight derivations so they cannot drift apart.
+fn windows_for_kind(
+    export: &MatchLoggerExport,
+    anchor: &SyncAnchor,
+    kind: EventKind,
+    lead_secs: f64,
+    trail_secs: f64,
+) -> Vec<(f64, f64)> {
     let to_video_secs =
         |ts_ms: i64| anchor.video_seconds + (ts_ms - anchor.event_ts_ms) as f64 / 1000.0;
     export
         .events
         .iter()
-        .filter(|e| e.kind == EventKind::Goal)
+        .filter(|e| e.kind == kind)
         .filter_map(|e| {
-            let scored_at = to_video_secs(e.ts_ms);
-            let start = (scored_at - lead_secs).max(0.0);
-            let end = scored_at + trail_secs;
+            let logged_at = to_video_secs(e.ts_ms);
+            let start = (logged_at - lead_secs).max(0.0);
+            let end = logged_at + trail_secs;
             (end > start).then_some((start, end))
         })
         .collect()
@@ -504,7 +538,7 @@ pub fn state_at(export: &MatchLoggerExport, sync: &SyncAnchor, video_seconds: f6
                 period_start_ms = None;
                 match_ended = true;
             }
-            EventKind::VideoStart | EventKind::Other => {}
+            EventKind::VideoStart | EventKind::Highlight | EventKind::Other => {}
         }
     }
 
@@ -836,6 +870,39 @@ mod tests {
             vec![(335.0, 5990.0)],
             "one cut between the two highlights, none inside the merged one"
         );
+    }
+
+    /// A `highlight` event gets its own window with its own lead/trail,
+    /// goals stay out of it, and merged with the goal windows a chance
+    /// right before a goal becomes one clip.
+    #[test]
+    fn derived_highlight_windows_cover_only_highlight_events() {
+        let json_text = r#"{
+            "meta": { "home": "A", "away": "B", "periods": 2 },
+            "events": [
+                { "type": "video_start", "ts": "2026-08-21T14:00:00.000Z" },
+                { "type": "highlight", "ts": "2026-08-21T14:04:50.000Z" },
+                { "type": "goal", "ts": "2026-08-21T14:05:05.000Z", "team": "home" },
+                { "type": "highlight", "ts": "2026-08-21T14:30:00.000Z" },
+                { "type": "note", "ts": "2026-08-21T14:40:00.000Z", "text": "x" }
+            ]
+        }"#;
+        let export = parse(json_text).expect("parses");
+        assert_eq!(export.event_count(), 5);
+
+        let highlights = derived_highlight_windows(&export, &anchor(), 12.0, 6.0);
+        assert_eq!(highlights, vec![(278.0, 296.0), (1788.0, 1806.0)]);
+
+        let goals = derived_goal_windows(&export, &anchor(), 15.0, 10.0);
+        let merged = reco_io::cut_range::merge_windows(
+            highlights
+                .iter()
+                .copied()
+                .chain(goals.iter().copied())
+                .collect(),
+        );
+        // Chance at 290s (278..296) overlaps the goal at 305s (290..315).
+        assert_eq!(merged, vec![(278.0, 315.0), (1788.0, 1806.0)]);
     }
 
     #[test]

@@ -1134,6 +1134,22 @@ pub struct ScoreboardSettings {
     /// screen time). `0.0` = a hard cut.
     #[serde(default = "default_highlight_fade_secs")]
     pub highlight_fade_secs: f32,
+    /// Seconds kept *before* each operator-flagged `highlight` moment
+    /// (big chance, save - exciting play that is not a goal).
+    #[serde(default = "default_chance_lead_secs")]
+    pub highlight_chance_lead_secs: f32,
+    /// Seconds kept *after* each flagged highlight. Shorter than the goal
+    /// trail: there is no celebration to cover.
+    #[serde(default = "default_chance_trail_secs")]
+    pub highlight_chance_trail_secs: f32,
+}
+
+fn default_chance_lead_secs() -> f32 {
+    12.0
+}
+
+fn default_chance_trail_secs() -> f32 {
+    6.0
 }
 
 /// Default dip to black between highlight clips - short enough not to
@@ -2060,6 +2076,8 @@ pub(crate) mod tests {
             highlight_lead_secs: 15.0,
             highlight_trail_secs: 10.0,
             highlight_fade_secs: 0.5,
+            highlight_chance_lead_secs: 12.0,
+            highlight_chance_trail_secs: 6.0,
         });
         let json = cal.to_json_pretty();
         let back: Calibration = serde_json::from_str(&json).unwrap();
