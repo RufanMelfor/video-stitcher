@@ -66,7 +66,10 @@ Tap, in this order:
 4. **Pause** when play is stopped for a longer time (for example an injury) and
    **Resume** when it restarts. Only logged pauses can be cut out automatically;
    the program will not guess at a break you forgot to mark.
-5. Use **Added time** for stoppage time and **Add note** for anything else.
+5. Tap **Highlight** for an exciting moment that is not a goal (a big chance, a
+   save, a shot on the post). The highlights export picks these up next to the
+   goals.
+6. Use **Added time** for stoppage time and **Add note** for anything else.
 
 **Undo** removes the last event. **Download** saves the log as a small `.json`
 file (it goes to your Downloads folder if sharing is not available on your
@@ -126,10 +129,11 @@ With a Match Logger export loaded, these save you from marking cuts by hand:
   kick-off and after the final whistle. These two move the start and end of the
   export, they are not cut ranges.
 
-## Highlights only (goals)
+## Highlights only (goals + highlights)
 
-Tick **Highlights only (goals)** to export just the goals: one clip per logged
-goal, spliced together. It sets the export start, end and cuts for you and
+Tick **Highlights only (goals + highlights)** to export just the goals and the
+moments you flagged with the **Highlight** button: one clip each, spliced
+together. A flagged moment close to a goal merges into one clip with it. It sets the export start, end and cuts for you and
 changes the output name so it cannot overwrite your full-match export. Turning it
 on turns the automatic cuts off, because it already leaves out everything that is
 not a goal.
@@ -138,6 +142,9 @@ not a goal.
 logged moment. The lead is longer than the trail on purpose: a goal is logged
 *after* the ball goes in, so the build-up lies before the logged moment and only
 the celebration comes after it.
+
+**Highlight clip** does the same for flagged moments, with a shorter trail
+(starts at 12 s before, 6 s after) because there is no celebration to cover.
 
 **Fade to black between clips** (starts at 0.5 s) replaces the hard cut between
 two goal clips with a short dip to black: the picture fades out at the end of one
