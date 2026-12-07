@@ -375,6 +375,13 @@ impl VramPool {
     /// `copy_from_textures` uses, via the pre-built plane views (a render
     /// pass only needs a view).
     ///
+    /// **Fixed 2026-12-01 in the vendored wgpu-core** (`vendor/wgpu-core/src/
+    /// command/transfer.rs`, `copy_texture_to_texture`: per-plane format and
+    /// aspect checks for multi-planar textures); the 60 s CLI export with
+    /// the default 1.5 s lookahead on a 10-bit DJI clip now runs on an RTX
+    /// 5070 Ti. The analysis below is kept for history and for anyone
+    /// replacing the vendored wgpu.
+    ///
     /// **Known bug, `LookaheadBitDepth::Native` + 10-bit source (the
     /// `None` branch below), Windows/D3D11 zero-copy only**: wgpu's Dx12
     /// backend rejects the plane-aspect-selected `copy_texture_to_texture`

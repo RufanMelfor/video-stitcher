@@ -1334,13 +1334,37 @@ pub(super) fn copy_texture_to_texture(
     src_texture.same_device(state.device)?;
     dst_texture.same_device(state.device)?;
 
+    // reco patch: for a multi-planar texture (NV12/P010) the copy is of ONE
+    // plane (`TextureAspect::Plane0/1`), so compare the plane's own format
+    // (P010 Plane0 = R16Unorm, Plane1 = Rg16Unorm) with the other side, not
+    // the aggregate texture format. Upstream compares the aggregate format
+    // and so rejects every per-plane copy. Non-planar formats are unchanged.
+    // A multi-planar texture with `TextureAspect::All` has no single plane
+    // format and is rejected as an invalid aspect.
+    let plane_aware_format = |info: &TexelCopyTextureInfo,
+                              texture: &Texture|
+     -> Result<wgt::TextureFormat, TransferError> {
+        let format = texture.desc.format;
+        if format.is_multi_planar_format() {
+            format
+                .aspect_specific_format(info.aspect)
+                .ok_or(TransferError::InvalidTextureAspect {
+                    format,
+                    aspect: info.aspect,
+                })
+        } else {
+            Ok(format)
+        }
+    };
+    let src_copy_format = plane_aware_format(source, src_texture)?;
+    let dst_copy_format = plane_aware_format(destination, dst_texture)?;
+
     // src and dst texture format must be copy-compatible
     // https://gpuweb.github.io/gpuweb/#copy-compatible
-    if src_texture.desc.format.remove_srgb_suffix() != dst_texture.desc.format.remove_srgb_suffix()
-    {
+    if src_copy_format.remove_srgb_suffix() != dst_copy_format.remove_srgb_suffix() {
         return Err(TransferError::TextureFormatsNotCopyCompatible {
-            src_format: src_texture.desc.format,
-            dst_format: dst_texture.desc.format,
+            src_format: src_copy_format,
+            dst_format: dst_copy_format,
         }
         .into());
     }
@@ -1367,10 +1391,14 @@ pub(super) fn copy_texture_to_texture(
     let (dst_range, dst_tex_base) = extract_texture_selector(destination, copy_size, dst_texture)?;
     let src_texture_aspects = hal::FormatAspects::from(src_texture.desc.format);
     let dst_texture_aspects = hal::FormatAspects::from(dst_texture.desc.format);
-    if src_tex_base.aspect != src_texture_aspects {
+    // reco patch: a multi-planar copy selects exactly one plane (validated
+    // above), which is by definition not "all aspects of the texture".
+    if !src_texture.desc.format.is_multi_planar_format() && src_tex_base.aspect != src_texture_aspects
+    {
         return Err(TransferError::CopySrcMissingAspects.into());
     }
-    if dst_tex_base.aspect != dst_texture_aspects {
+    if !dst_texture.desc.format.is_multi_planar_format() && dst_tex_base.aspect != dst_texture_aspects
+    {
         return Err(TransferError::CopyDstMissingAspects.into());
     }
 
