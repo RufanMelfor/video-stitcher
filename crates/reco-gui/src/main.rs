@@ -2452,10 +2452,19 @@ fn refresh_derived_cut_ranges(s: &mut AppState, app: &RecoApp) {
     if app.get_scoreboard_derive_highlights() {
         let lead = app.get_highlights_lead_secs().max(0.0) as f64;
         let trail = app.get_highlights_trail_secs().max(0.0) as f64;
-        let windows = reco_io::cut_range::merge_windows(scoreboard_import::derived_goal_windows(
-            export, anchor, lead, trail,
+        let chance_lead = app.get_highlights_chance_lead_secs().max(0.0) as f64;
+        let chance_trail = app.get_highlights_chance_trail_secs().max(0.0) as f64;
+        // Goals plus operator-flagged highlights; merge_windows folds a
+        // chance right before a goal into one clip.
+        let mut all = scoreboard_import::derived_goal_windows(export, anchor, lead, trail);
+        all.extend(scoreboard_import::derived_highlight_windows(
+            export,
+            anchor,
+            chance_lead,
+            chance_trail,
         ));
-        // No goals logged means no reel. Leaving the export untouched is
+        let windows = reco_io::cut_range::merge_windows(all);
+        // No goals or highlights logged means no reel. Leaving the export untouched is
         // the honest outcome - silently exporting the whole match under
         // a "_highlights" name would be worse than doing nothing.
         if let (Some(first), Some(last)) = (windows.first(), windows.last()) {
@@ -3556,6 +3565,8 @@ fn snapshot_scoreboard_settings(
         highlight_lead_secs: app.get_highlights_lead_secs(),
         highlight_trail_secs: app.get_highlights_trail_secs(),
         highlight_fade_secs: app.get_highlights_fade_secs(),
+        highlight_chance_lead_secs: app.get_highlights_chance_lead_secs(),
+        highlight_chance_trail_secs: app.get_highlights_chance_trail_secs(),
     }
 }
 
@@ -3821,6 +3832,8 @@ fn apply_scoreboard_settings(
     app.set_highlights_lead_secs(settings.highlight_lead_secs);
     app.set_highlights_trail_secs(settings.highlight_trail_secs);
     app.set_highlights_fade_secs(settings.highlight_fade_secs);
+    app.set_highlights_chance_lead_secs(settings.highlight_chance_lead_secs);
+    app.set_highlights_chance_trail_secs(settings.highlight_chance_trail_secs);
 
     app.set_scoreboard_derive_cut_ranges(settings.derive_cut_ranges);
     refresh_derived_cut_ranges(&mut s, app);
@@ -5898,7 +5911,8 @@ fn main() -> anyhow::Result<()> {
             // ticked box that did nothing.
             app.set_scoreboard_derive_highlights(false);
             app.set_scoreboard_error_text(
-                "No goals in this Match Logger export - nothing to make highlights from".into(),
+                "No goals or highlights in this Match Logger export - nothing to make a reel from"
+                    .into(),
             );
         }
         persist_scoreboard_settings(&app, &mut s);

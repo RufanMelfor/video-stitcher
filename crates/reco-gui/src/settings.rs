@@ -719,6 +719,8 @@ mod tests {
             highlight_lead_secs: 18.0,
             highlight_trail_secs: 8.0,
             highlight_fade_secs: 0.5,
+            highlight_chance_lead_secs: 12.0,
+            highlight_chance_trail_secs: 6.0,
         };
         s.set_scoreboard_settings(sb);
         let json = serde_json::to_string(&s).unwrap();

@@ -274,6 +274,7 @@
   .btn-home { background: var(--home); }
   .btn-away { background: var(--away); }
   .btn-yellow { background: var(--yellow); color: #1c1917; }
+  .btn-highlight { background: #7c3aed; }
   .btn-red { background: var(--red); }
 
   .btn-undo { background: var(--undo); }
@@ -414,6 +415,11 @@
     </section>
 
     <section>
+      <h2 id="hHighlight"></h2>
+      <button class="btn btn-highlight" id="btnHighlight"></button>
+    </section>
+
+    <section>
       <h2 id="hNote"></h2>
       <button class="btn btn-anchor" id="btnAddNote"></button>
     </section>
@@ -525,7 +531,8 @@
     clip: '\u{1F4CB}',
     cards: '\u{1F4D2}',
     chapters: '\u{1F3AC}',
-    pin: '\u{1F4CC}'
+    pin: '\u{1F4CC}',
+    highlight: '⭐'
   };
 
   var STRINGS = {
@@ -566,7 +573,9 @@
       btnNewMatch: 'New match', confirmNewMatch: 'Start a new match? This clears all current events - export/share first if you want to keep them.',
       toastNewMatch: 'New match started',
       sectionNote: 'Note', btnAddNote: 'Add note', promptNote: 'Note text:',
-      toastNote: 'Note added', logNote: 'Note: {text}'
+      toastNote: 'Note added', logNote: 'Note: {text}',
+      sectionHighlight: 'Highlight', btnHighlight: 'Highlight (exciting moment)',
+      toastHighlight: 'Highlight logged', logHighlight: 'Highlight'
     },
     nl: {
       appTitle: 'Voetbal Match Logger', home: 'Thuis', away: 'Uit',
@@ -605,7 +614,9 @@
       btnNewMatch: 'Nieuwe wedstrijd', confirmNewMatch: 'Nieuwe wedstrijd starten? Dit wist alle huidige events - exporteer/deel eerst als je ze wil bewaren.',
       toastNewMatch: 'Nieuwe wedstrijd gestart',
       sectionNote: 'Notitie', btnAddNote: 'Notitie toevoegen', promptNote: 'Tekst notitie:',
-      toastNote: 'Notitie toegevoegd', logNote: 'Notitie: {text}'
+      toastNote: 'Notitie toegevoegd', logNote: 'Notitie: {text}',
+      sectionHighlight: 'Highlight', btnHighlight: 'Highlight (spannend moment)',
+      toastHighlight: 'Highlight genoteerd', logHighlight: 'Highlight'
     }
   };
 
@@ -753,6 +764,7 @@
       case 'pause_start': return L.logPauseStart;
       case 'pause_end': return L.logPauseEnd;
       case 'note': return tr(L.logNote, { text: ev.text });
+      case 'highlight': return L.logHighlight;
       default: return ev.type;
     }
   }
@@ -841,6 +853,8 @@
     document.getElementById('awayName').placeholder = L.away;
 
     setIconText('hStart', ICO.hourglass, L.sectionStart);
+    setIconText('hHighlight', ICO.highlight, L.sectionHighlight);
+    setIconText('btnHighlight', ICO.highlight, L.btnHighlight);
     setIconText('hNote', ICO.pin, L.sectionNote);
     setIconText('btnAddNote', ICO.pin, L.btnAddNote);
     setIconText('hGoal', ICO.ball, L.sectionGoal);
@@ -1073,6 +1087,13 @@
   });
   document.getElementById('btnRedAway').addEventListener('click', function () {
     addEvent('red_card', { team: 'away' }); toast(tr(L.toastRed, { team: state.meta.away || L.away }));
+  });
+
+  // Exciting moment that is not a goal (big chance, save, post...). One
+  // tap, no team: reco turns it into a highlight clip around this moment.
+  document.getElementById('btnHighlight').addEventListener('click', function () {
+    addEvent('highlight');
+    toast(L.toastHighlight);
   });
 
   // Free-text note, timestamped like any other event - a native prompt()
