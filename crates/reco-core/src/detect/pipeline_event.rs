@@ -55,6 +55,16 @@ pub enum PipelineEvent {
     /// usually the first thing worth knowing when reading one back).
     RunConfig {
         model_path: String,
+        /// Where in the source recording this export started, in
+        /// seconds (`--start-time`; 0 for a full-length export). Event
+        /// `frame_index` counts from 0 at this point, so
+        /// `source_start_secs * fps` is the offset to add when lining the
+        /// events up with the original footage.
+        source_start_secs: f64,
+        /// `true` when cut ranges splice the output (halftime cut,
+        /// highlight reel). `source_start_secs` then only holds for the
+        /// first kept segment; later frames are shifted by what was cut.
+        spliced: bool,
         config: crate::calibration::AutocamDefaults,
     },
 
@@ -533,6 +543,8 @@ mod tests {
         // invariant here.
         let ev = PipelineEvent::RunConfig {
             model_path: "yolo26n_v2_3class_1280_b4_e300.onnx".into(),
+            source_start_secs: 800.0,
+            spliced: false,
             config: crate::calibration::AutocamDefaults {
                 tracking_mode: "field".into(),
                 detection_interval: 3,
@@ -576,6 +588,8 @@ mod tests {
         let json = serde_json::to_string(&ev).unwrap();
         assert!(json.contains(r#""kind":"run_config""#));
         assert!(json.contains(r#""model_path":"yolo26n_v2_3class_1280_b4_e300.onnx""#));
+        assert!(json.contains(r#""source_start_secs":800.0"#));
+        assert!(json.contains(r#""spliced":false"#));
         assert!(json.contains(r#""tracking_mode":"field""#));
         assert!(json.contains(r#""ball_max_dist_from_cluster":1.0"#));
         assert!(json.contains(r#""ball_frame_margin_deg":5.0"#));

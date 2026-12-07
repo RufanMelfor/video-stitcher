@@ -1082,7 +1082,17 @@ impl StitchJob {
                     if let Some(config) = self.ai_run_config.take() {
                         use reco_core::detect::pipeline_event::PipelineEvent;
                         let model_path = self.ai_run_model_path.take().unwrap_or_default();
-                        sink.emit(PipelineEvent::RunConfig { model_path, config });
+                        // Same start-time normalisation as `start_secs` below.
+                        let source_start_secs = self
+                            .start_time
+                            .filter(|secs| secs.is_finite() && *secs > 0.0)
+                            .unwrap_or(0.0);
+                        sink.emit(PipelineEvent::RunConfig {
+                            model_path,
+                            source_start_secs,
+                            spliced: !self.cut_ranges.is_empty(),
+                            config,
+                        });
                     }
                     jsonl = Some(Box::new(sink));
                 }
