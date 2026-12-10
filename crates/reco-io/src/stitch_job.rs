@@ -79,6 +79,12 @@ pub struct StitchJob {
     show_seam_line: bool,
     /// Debug overlap view (ghost / difference) - see `Self::overlap_view`.
     overlap_view: Option<reco_core::render::renderer::OverlapView>,
+    /// Fixed full-panorama output with these framing options - see
+    /// `Self::full_panorama`.
+    full_panorama: Option<reco_core::render::cylindrical::FitOptions>,
+    /// Native full-panorama size, with an optional width cap - see
+    /// `Self::full_panorama_native`. `None` = use `resolution`.
+    full_panorama_native: Option<Option<u32>>,
     seam_offset: f32,
     color_match_enabled: bool,
     /// Manual per-camera gamma overrides, independently optional.
@@ -363,6 +369,8 @@ impl StitchJob {
             multiband_blend_enabled: false,
             show_seam_line: false,
             overlap_view: None,
+            full_panorama: None,
+            full_panorama_native: None,
             seam_offset: 0.0,
             color_match_enabled: true,
             color_gamma: (None, None),
@@ -656,6 +664,35 @@ impl StitchJob {
     pub fn overlap_view(mut self, view: reco_core::render::renderer::OverlapView) -> Self {
         self.overlap_view = Some(view);
         self
+    }
+
+    /// Render one fixed wide frame instead of the perspective viewport,
+    /// framed on `opts.source` (the field ROI or the whole camera
+    /// coverage) plus `opts.margin_deg` on every side. The frame is
+    /// widened to the output's aspect ratio, nothing is stretched. A
+    /// `<output>.panorama.json` sidecar next to a file output describes
+    /// the projection (see
+    /// `reco_core::render::cylindrical::PanoramaMetadata`). The run fails
+    /// if framing on the field ROI and the setup has none. Default: off.
+    pub fn full_panorama(mut self, opts: reco_core::render::cylindrical::FitOptions) -> Self {
+        self.full_panorama = Some(opts);
+        self
+    }
+
+    /// With [`Self::full_panorama`]: pick the output size from the
+    /// framed area at the source's pixels per degree at the lens centre
+    /// (see `reco_core::render::cylindrical::native_px_per_rad`) instead
+    /// of [`Self::resolution`]. `max_width` scales a wider size down
+    /// proportionally. Ignored without `full_panorama`. Default: off.
+    pub fn full_panorama_native(mut self, max_width: Option<u32>) -> Self {
+        self.full_panorama_native = Some(max_width);
+        self
+    }
+
+    /// Path of the full-panorama sidecar for `output`: the extension is
+    /// replaced by `panorama.json` (`match.mp4` -> `match.panorama.json`).
+    pub fn panorama_sidecar_path(output: &Path) -> PathBuf {
+        output.with_extension("panorama.json")
     }
 
     /// Manual seam nudge. See
@@ -958,9 +995,51 @@ impl StitchJob {
             crate::SmartFileSource::open(&self.left, &self.right, &gpu, effective_sync)?
         };
         let info = source.info();
-        let (out_w, out_h) = self.resolution.unwrap_or((1920, 1080));
-        if self.resolution.is_none() {
+        let (mut out_w, mut out_h) = self.resolution.unwrap_or((1920, 1080));
+        // Full panorama: fit before the session exists, because a native
+        // size decides the output dimensions.
+        let full_panorama = match self.full_panorama {
+            Some(opts) => {
+                use reco_core::render::cylindrical::{CylindricalOutput, native_px_per_rad};
+                let (frame, w, h) = CylindricalOutput::fit_for_calibration(
+                    &cal,
+                    opts,
+                    info.width,
+                    self.full_panorama_native,
+                    (out_w, out_h),
+                )
+                .map_err(|e| StitchError::Other(format!("full panorama: {e}")))?;
+                if let Some(max_width) = self.full_panorama_native {
+                    log::info!(
+                        "Full panorama native size: {w}x{h} ({:.1} px/deg at the lens centre{})",
+                        native_px_per_rad(&cal, info.width).unwrap_or(0.0) * std::f32::consts::PI
+                            / 180.0,
+                        max_width.map_or(String::new(), |m| format!(", capped at {m} wide")),
+                    );
+                }
+                (out_w, out_h) = (w, h);
+                Some((
+                    opts,
+                    frame,
+                    cal.framing.tilt as f32,
+                    cal.framing.roll as f32,
+                ))
+            }
+            None => None,
+        };
+        if self.resolution.is_none() && full_panorama.is_none() {
             log::info!("Output resolution not specified, defaulting to {out_w}x{out_h}");
+        }
+        let max_dim = gpu.device().limits().max_texture_dimension_2d;
+        if out_w > max_dim || out_h > max_dim {
+            return Err(StitchError::Other(format!(
+                "output {out_w}x{out_h} is larger than this GPU's texture limit of {max_dim} px per side; use a smaller size"
+            )));
+        }
+        if matches!(self.codec, Codec::H264) && (out_w > 4096 || out_h > 4096) {
+            log::warn!(
+                "output {out_w}x{out_h}: hardware H.264 encoders stop at 4096 px, so this export may fall back to a slow software encoder; use HEVC or AV1 for wide outputs"
+            );
         }
         let decode_mode = source.decode_mode().to_string();
 
@@ -1036,6 +1115,37 @@ impl StitchJob {
         // Same reasoning as show_seam_line above: debug-only runtime state.
         if let Some(view) = self.overlap_view {
             session.core_mut().set_overlap_view(view);
+        }
+        if let Some((opts, frame, rig_tilt, rig_roll)) = full_panorama {
+            let (e_lo, e_hi) = frame.elevation_range_deg();
+            tracing::info!(
+                "Full panorama: {:?} frame {:.1} deg wide, elevation {e_lo:.1} to {e_hi:.1} deg (centre column), yaw {:.1} deg, tilt {:.1} deg down; the framed area alone needs a {:.2}:1 output, this output is {:.2}:1 ({opts:?})",
+                frame.vertical,
+                (2.0 * frame.half_span).to_degrees(),
+                frame.yaw.to_degrees(),
+                frame.pitch.to_degrees(),
+                frame.natural_aspect,
+                frame.aspect(),
+            );
+            session
+                .core_mut()
+                .set_cylindrical_output(Some(frame))
+                .map_err(|e| StitchError::Other(format!("full panorama: {e}")))?;
+            // Sidecar for players and analysis tools; streams have no
+            // file to sit next to.
+            if !self.format.is_streaming() {
+                let path = Self::panorama_sidecar_path(&self.output);
+                let meta = frame.metadata(out_w, out_h, &opts, rig_tilt, rig_roll);
+                let json = serde_json::to_string_pretty(&meta)
+                    .map_err(|e| StitchError::Other(format!("full panorama metadata: {e}")))?;
+                std::fs::write(&path, json).map_err(|e| {
+                    StitchError::Other(format!(
+                        "full panorama metadata: cannot write {}: {e}",
+                        path.display()
+                    ))
+                })?;
+                log::info!("Full panorama metadata: {}", path.display());
+            }
         }
 
         session.telemetry_mut().set_gpu_name(gpu_name.clone());
@@ -1822,7 +1932,16 @@ impl StitchJob {
             describe_path_opt(&self.events_path)
         );
         let _ = writeln!(out, "\n--- AI tracking / autocam ---");
-        out.push_str(&self.describe_autocam_snapshot());
+        if self.full_panorama.is_some() {
+            // The dialog's tracking sliders are still in the snapshot but
+            // do nothing for one fixed frame; listing them misleads.
+            let _ = writeln!(
+                out,
+                "  not used: a full-panorama export is one fixed frame (dialog AI settings ignored)"
+            );
+        } else {
+            out.push_str(&self.describe_autocam_snapshot());
+        }
         let _ = writeln!(
             out,
             "Lookahead buffer: {}",
@@ -1890,6 +2009,21 @@ impl StitchJob {
         );
         let _ = writeln!(out, "Show seam line (debug): {}", self.show_seam_line);
         let _ = writeln!(out, "Overlap view (debug): {:?}", self.overlap_view);
+        let _ = writeln!(
+            out,
+            "Full panorama:        {}",
+            match self.full_panorama {
+                Some(o) => format!(
+                    "on ({o:?}, size: {})",
+                    match self.full_panorama_native {
+                        Some(Some(m)) => format!("native, max width {m}"),
+                        Some(None) => "native".to_string(),
+                        None => "from resolution".to_string(),
+                    }
+                ),
+                None => "off".to_string(),
+            }
+        );
 
         let _ = writeln!(
             out,

@@ -537,6 +537,39 @@ impl StitchCore {
         self.executor.set_overlap_view(view);
     }
 
+    /// Fit a full-panorama frame for this core's output size around what
+    /// `opts.source` selects (field ROI or whole camera coverage), with
+    /// `opts.margin_deg` of extra view on every side. Apply it with
+    /// [`Self::set_cylindrical_output`].
+    pub fn fit_full_panorama(
+        &self,
+        opts: crate::render::cylindrical::FitOptions,
+    ) -> Result<
+        crate::render::cylindrical::CylindricalOutput,
+        crate::render::cylindrical::CylindricalFitError,
+    > {
+        let (w, h) = self.output_dims();
+        crate::render::cylindrical::CylindricalOutput::fit(
+            self.calibration(),
+            self.executor.scene(),
+            opts,
+            w,
+            h,
+        )
+    }
+
+    /// Render a fixed cylindrical full-panorama frame instead of the
+    /// perspective viewport (`None` = perspective). While set, the
+    /// per-frame pose (panner, autocam) and FOV have no effect on the
+    /// output. Errors on the CPU executor.
+    #[cfg(feature = "gpu")]
+    pub fn set_cylindrical_output(
+        &mut self,
+        output: Option<crate::render::cylindrical::CylindricalOutput>,
+    ) -> Result<(), &'static str> {
+        self.executor.set_cylindrical_output(output)
+    }
+
     /// Set the universal color grade (brightness/saturation/gamma)
     /// applied to the whole composited frame. `(1.0, 1.0, 1.0)` disables
     /// grading entirely (identity - the pass is skipped, no cost).

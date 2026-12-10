@@ -1454,6 +1454,23 @@ export component RecoApp inherits Window {
     // Resolution / codec / quality changed in the Export dialog - Rust
     // compares against the calibration's saved export_defaults.
     callback export-output-changed();
+    // What the export shows: "tracking" (perspective view, optionally AI
+    // tracked), "panorama-view" (one fixed tilted-Pannini frame of the
+    // field, for watching/coaching) or "panorama-analysis" (equirectangular
+    // master of everything the cameras see, with a .panorama.json sidecar).
+    in-out property <string> export-view: "tracking";
+    // Panorama width cap in pixels; 0 = native (source detail).
+    in-out property <int> export-panorama-max-width: 0;
+    // Set by Rust (`export-panorama-changed`): the computed panorama size,
+    // or why it cannot be made; and whether Start Export may run.
+    in-out property <string> export-panorama-info: "";
+    in-out property <bool> export-panorama-ok: true;
+    // Recompute export-panorama-info / -ok for the current settings.
+    callback export-panorama-changed();
+    changed export-view => { root.export-panorama-changed(); }
+    changed export-panorama-max-width => { root.export-panorama-changed(); }
+    changed export-codec => { root.export-panorama-changed(); }
+    changed export-dialog-open => { root.export-panorama-changed(); }
     // Quality combo label incl. the bitrate (quality, codec, width, height).
     pure callback quality-label(string, string, int, int) -> string;
     changed export-autocam-enabled => { root.autocam-settings-changed(); }
@@ -6505,8 +6522,65 @@ export component RecoApp inherits Window {
                         }
                     }
 
+                    // View: perspective (AI tracking) or a fixed panorama.
+                    VerticalLayout {
+                        spacing: 4px;
+                        Tip {
+                            tip: "What the export shows. Camera view: a normal 16:9 view, optionally steered by AI tracking. Full field (watch): one fixed wide frame of the whole pitch, tilted down at the field so the lines stay natural - for watching and coaching. Analysis master: everything both cameras see at source detail (equirectangular), plus a .panorama.json file that tells analysis tools how every pixel maps to a direction. The panorama views have no AI tracking.";
+                            Text { text: "View"; color: #ccc; font-size: 12px; }
+                        }
+                        ComboBox {
+                            model: ["Camera view (AI tracking possible)", "Full field (watch)", "Analysis master (full coverage)"];
+                            current-index: root.export-view == "panorama-view" ? 1
+                                         : root.export-view == "panorama-analysis" ? 2
+                                         : 0;
+                            selected(v) => {
+                                root.export-view = self.current-index == 1 ? "panorama-view"
+                                                 : self.current-index == 2 ? "panorama-analysis"
+                                                 : "tracking";
+                                // A fixed frame has nothing to steer.
+                                if root.export-view != "tracking" {
+                                    root.export-autocam-enabled = false;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.export-view != "tracking": HorizontalBox {
+                        spacing: 10px;
+                        padding: 0;
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            horizontal-stretch: 1;
+                            Tip {
+                                tip: "Panorama width. Native keeps the source's detail at the centre of the lenses (the height follows from the framed area, nothing is stretched). A maximum scales the whole frame down when native is wider - smaller files and faster exports, less detail.";
+                                Text { text: "Panorama width"; color: #ccc; font-size: 12px; }
+                            }
+                            ComboBox {
+                                model: ["Native (source detail)", "At most 3840 wide", "At most 5120 wide", "At most 7680 wide"];
+                                current-index: root.export-panorama-max-width == 3840 ? 1
+                                             : root.export-panorama-max-width == 5120 ? 2
+                                             : root.export-panorama-max-width == 7680 ? 3
+                                             : 0;
+                                selected(v) => {
+                                    root.export-panorama-max-width = self.current-index == 1 ? 3840
+                                                                   : self.current-index == 2 ? 5120
+                                                                   : self.current-index == 3 ? 7680
+                                                                   : 0;
+                                }
+                            }
+                            Text {
+                                text: root.export-panorama-info;
+                                color: root.export-panorama-ok ? #888 : #f88;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
                     // Resolution presets
-                    HorizontalBox {
+                    if root.export-view == "tracking": HorizontalBox {
                         spacing: 10px;
                         padding: 0;
 
@@ -6839,11 +6913,11 @@ export component RecoApp inherits Window {
                             horizontal-stretch: 1;
                         }
                         Tip {
-                            tip: "Turns on AI camera tracking (ball/player detection) for this export. Needs a YOLO ONNX model below.";
+                            tip: "Turns on AI camera tracking (ball/player detection) for this export. Needs a YOLO ONNX model below. Not available for the panorama views (a fixed frame has nothing to steer).";
                             CheckBox {
                                 text: "Enable";
                                 checked <=> root.export-autocam-enabled;
-                                enabled: root.ai-available;
+                                enabled: root.ai-available && root.export-view == "tracking";
                             }
                         }
                     }
@@ -7838,9 +7912,12 @@ export component RecoApp inherits Window {
                             // picked - otherwise the export runs with no
                             // tracking and no warning.
                             enabled: root.export-output-path != ""
-                                && !(root.export-autocam-enabled && root.export-model-path == "");
+                                && !(root.export-autocam-enabled && root.export-model-path == "")
+                                && (root.export-view == "tracking" || root.export-panorama-ok);
                             clicked => {
-                                if !root.has-roi {
+                                // The analysis master frames on the full
+                                // camera coverage and needs no field ROI.
+                                if !root.has-roi && root.export-view != "panorama-analysis" {
                                     root.pending-ai-debug-raw-export = false;
                                     root.no-roi-warning-open = true;
                                 } else {

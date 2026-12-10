@@ -24,6 +24,7 @@
 //! bandwidth) and eliminates CPU-side swscale color conversion entirely.
 
 use super::color_match::inv_gamma;
+use super::cylindrical::CylindricalOutput;
 use super::scene::SceneGeometry;
 use super::viewport::{ResolvedViewport, ViewportConfig};
 use crate::calibration::{Calibration, Lens};
@@ -69,6 +70,9 @@ pub(crate) struct GpuUniforms {
     /// xyz: per-RGB-channel exponent of the overlap-fit color match; w
     /// unused. Identity = 1.
     rgb_exp: [f32; 4],
+    /// Output projection: all zero = perspective; otherwise
+    /// [`CylindricalOutput::uniform`]. See `out_proj` in fisheye.wgsl.
+    out_proj: [f32; 4],
 }
 
 /// Per-plane ground-plane tilt correction for [`build_gpu_uniforms`] and
@@ -687,7 +691,46 @@ impl Vertex {
     };
 }
 
+/// Grid cells per side of a stitch plane's mesh. A flat quad is enough
+/// for the perspective output (the GPU interpolates perspective-correctly),
+/// but the cylindrical output bends straight edges, so the plane is drawn
+/// as a grid whose vertices the shader projects one by one. 64x64 keeps
+/// the interpolation error far below a pixel at 8K output widths and costs
+/// ~25k vertices per plane.
+const PLANE_GRID: usize = 64;
+
+/// Generate the plane mesh as a `PLANE_GRID` x `PLANE_GRID` triangle list
+/// covering exactly the same quad, with the same UV convention, as
+/// [`quad_vertices`].
+fn grid_vertices(aspect: f32) -> Vec<Vertex> {
+    let n = PLANE_GRID;
+    let hh = 0.5 / aspect;
+    let vert = |i: usize, j: usize| {
+        let u = i as f32 / n as f32;
+        let v = j as f32 / n as f32;
+        Vertex {
+            position: [u - 0.5, hh - 2.0 * hh * v, 0.0],
+            uv: [u, v],
+        }
+    };
+    let mut out = Vec::with_capacity(n * n * 6);
+    for j in 0..n {
+        for i in 0..n {
+            let (a, b, c, d) = (
+                vert(i, j + 1),
+                vert(i + 1, j + 1),
+                vert(i + 1, j),
+                vert(i, j),
+            );
+            out.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+    out
+}
+
 /// Generate quad vertices for a plane (1.0 wide, given aspect ratio).
+/// Reference shape for [`grid_vertices`] (checked in tests).
+#[cfg(test)]
 ///
 /// The quad lies in the XY plane, centered at origin. The model matrix
 /// positions and rotates it to match the v1 Three.js `PlaneGeometry`.
@@ -913,6 +956,8 @@ fn project_to_screen_fraction(
 pub(crate) struct Renderer {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
+    /// Vertices in `vertex_buffer` (one plane's grid, see `grid_vertices`).
+    vertex_count: u32,
     left: PlaneResources,
     right: PlaneResources,
     render_target: wgpu::Texture,
@@ -939,6 +984,10 @@ pub(crate) struct Renderer {
     /// Preview-only calibration aid - see [`OverlapView`]. Off by default;
     /// an export builds its own pipeline, so this never reaches a file.
     overlap_view: OverlapView,
+    /// Fixed cylindrical full-panorama output instead of the perspective
+    /// viewport. `None` = perspective (the default). See
+    /// [`Self::set_cylindrical_output`].
+    cylindrical: Option<CylindricalOutput>,
 }
 
 impl Renderer {
@@ -970,10 +1019,12 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(program.wgsl.into()),
         });
 
-        // Vertex buffer (quad for both planes — same shape, different model matrices)
-        let vertices = quad_vertices(scene.plane_aspect);
+        // Vertex buffer (grid for both planes — same shape, different model
+        // matrices). See `grid_vertices` for why it is not a single quad.
+        let vertices = grid_vertices(scene.plane_aspect);
+        let vertex_count = vertices.len() as u32;
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("quad_vertices"),
+            label: Some("plane_grid_vertices"),
             contents: bytemuck::cast_slice(&vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
@@ -1121,6 +1172,7 @@ impl Renderer {
         Self {
             pipeline,
             vertex_buffer,
+            vertex_count,
             left,
             right,
             render_target,
@@ -1135,6 +1187,7 @@ impl Renderer {
             device: device.clone(),
             flip_180: [false, false],
             overlap_view: OverlapView::default(),
+            cylindrical: None,
         }
     }
 
@@ -1522,6 +1575,57 @@ impl Renderer {
         Self::plane_views(&self.right)
     }
 
+    /// Use a fixed cylindrical full-panorama frame instead of the
+    /// perspective viewport (`None` restores perspective). While set, the
+    /// per-frame viewport pose and FOV are ignored: the frame is fixed.
+    /// Fit one with [`CylindricalOutput::fit_to_field_roi`] for the
+    /// output size this renderer draws at.
+    pub fn set_cylindrical_output(&mut self, output: Option<CylindricalOutput>) {
+        self.cylindrical = output;
+    }
+
+    /// See [`Self::set_cylindrical_output`].
+    pub fn cylindrical_output(&self) -> Option<CylindricalOutput> {
+        self.cylindrical
+    }
+
+    /// Projection and view matrices for a stitch pass. Perspective: the
+    /// viewport's FOV and pose. Cylindrical: identity projection (the
+    /// vertex shader projects onto the cylinder itself) and the frame's
+    /// fixed yaw with pitch 0.
+    fn projection_and_view(
+        &self,
+        scene: &SceneGeometry,
+        calibration: &Calibration,
+        viewport: &ResolvedViewport,
+        aspect: f32,
+    ) -> (Matrix4<f32>, Matrix4<f32>) {
+        let tilt = calibration.framing.tilt as f32;
+        let roll = calibration.framing.roll as f32;
+        if let Some(c) = self.cylindrical {
+            return (
+                Matrix4::identity(),
+                c.view(&scene.camera_position, tilt, roll),
+            );
+        }
+        let projection = opengl_to_wgpu_matrix()
+            * Perspective3::new(
+                aspect,
+                viewport.config.fov_degrees.to_radians(),
+                NEAR_PLANE,
+                FAR_PLANE,
+            )
+            .to_homogeneous();
+        let view = view_matrix(
+            &scene.camera_position,
+            viewport.position.yaw,
+            viewport.position.pitch,
+            tilt,
+            roll,
+        );
+        (projection, view)
+    }
+
     fn plane_views(
         plane: &PlaneResources,
     ) -> (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView) {
@@ -1564,21 +1668,7 @@ impl Renderer {
         aspect: f32,
         encoder_label: &str,
     ) -> wgpu::CommandEncoder {
-        let projection = opengl_to_wgpu_matrix()
-            * Perspective3::new(
-                aspect,
-                viewport.config.fov_degrees.to_radians(),
-                NEAR_PLANE,
-                FAR_PLANE,
-            )
-            .to_homogeneous();
-        let view = view_matrix(
-            &scene.camera_position,
-            viewport.position.yaw,
-            viewport.position.pitch,
-            calibration.framing.tilt as f32,
-            calibration.framing.roll as f32,
-        );
+        let (projection, view) = self.projection_and_view(scene, calibration, viewport, aspect);
 
         // Ground-tilt mapping is not the naive left<->left, right<->right
         // pairing it looks like: `Topology::ground_tilt_x` corrects the
@@ -1630,6 +1720,9 @@ impl Renderer {
             left_top_tilt,
         );
         left_uniforms.lens_preview[0] = calibration.lenses[0].correction;
+        if let Some(c) = self.cylindrical {
+            left_uniforms.out_proj = c.uniform();
+        }
 
         let right_mvp = projection * view * scene.model_matrix_right();
         let mut right_uniforms = build_gpu_uniforms(
@@ -1644,6 +1737,9 @@ impl Renderer {
             right_top_tilt,
         );
         right_uniforms.lens_preview[0] = calibration.lenses[1].correction;
+        if let Some(c) = self.cylindrical {
+            right_uniforms.out_proj = c.uniform();
+        }
 
         // Per-camera color correction (offset, gamma - manual or auto-fitted,
         // whichever `color_correction` already resolved to - and the
@@ -1725,11 +1821,11 @@ impl Renderer {
             };
             pass.set_bind_group(0, &first.texture_bind_group, &[]);
             pass.set_bind_group(1, &first.uniform_bind_group, &[]);
-            pass.draw(0..6, 0..1);
+            pass.draw(0..self.vertex_count, 0..1);
 
             pass.set_bind_group(0, &second.texture_bind_group, &[]);
             pass.set_bind_group(1, &second.uniform_bind_group, &[]);
-            pass.draw(0..6, 0..1);
+            pass.draw(0..self.vertex_count, 0..1);
         }
 
         encoder
@@ -1779,21 +1875,7 @@ impl Renderer {
         self.multiband
             .ensure_size(&gpu.device, &self.sampler, target_width, target_height);
 
-        let projection = opengl_to_wgpu_matrix()
-            * Perspective3::new(
-                aspect,
-                viewport.config.fov_degrees.to_radians(),
-                NEAR_PLANE,
-                FAR_PLANE,
-            )
-            .to_homogeneous();
-        let view = view_matrix(
-            &scene.camera_position,
-            viewport.position.yaw,
-            viewport.position.pitch,
-            calibration.framing.tilt as f32,
-            calibration.framing.roll as f32,
-        );
+        let (projection, view) = self.projection_and_view(scene, calibration, viewport, aspect);
 
         let left_ground_tilt = GroundTilt {
             tilt: calibration.topology.ground_tilt_z as f32,
@@ -1829,6 +1911,9 @@ impl Renderer {
             left_top_tilt,
         );
         left_uniforms.lens_preview[0] = calibration.lenses[0].correction;
+        if let Some(c) = self.cylindrical {
+            left_uniforms.out_proj = c.uniform();
+        }
         left_uniforms.ground_tilt[3] = 0.0; // tex_a: hard FOV coverage, never fades.
 
         let right_mvp = projection * view * scene.model_matrix_right();
@@ -1844,6 +1929,9 @@ impl Renderer {
             right_top_tilt,
         );
         right_uniforms.lens_preview[0] = calibration.lenses[1].correction;
+        if let Some(c) = self.cylindrical {
+            right_uniforms.out_proj = c.uniform();
+        }
         right_uniforms.ground_tilt[3] = 0.0; // tex_b: hard FOV coverage, never fades.
 
         // Per-camera color correction - see the matching call in the
@@ -1935,7 +2023,7 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_bind_group(0, texture_bg, &[]);
             pass.set_bind_group(1, uniform_bg, &[]);
-            pass.draw(0..6, 0..1);
+            pass.draw(0..self.vertex_count, 0..1);
         };
 
         single_plane_pass(
@@ -2520,12 +2608,37 @@ pub(crate) fn build_gpu_uniforms(
         // path writes a `ColorCorrection` over it.
         rgb_gain: [1.0; 4],
         rgb_exp: [1.0; 4],
+        out_proj: [0.0; 4],
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_vertices_cover_the_quad_with_matching_uvs() {
+        let aspect = 4.0 / 3.0;
+        let quad = quad_vertices(aspect);
+        let grid = grid_vertices(aspect);
+        assert_eq!(grid.len(), PLANE_GRID * PLANE_GRID * 6);
+        // Every quad corner is a grid vertex with the same UV.
+        for q in &quad {
+            assert!(
+                grid.iter()
+                    .any(|g| g.position == q.position && g.uv == q.uv),
+                "corner {:?} missing",
+                q
+            );
+        }
+        // Position is the same affine function of UV as in the quad.
+        let hh = 0.5 / aspect;
+        for g in &grid {
+            assert!((g.position[0] - (g.uv[0] - 0.5)).abs() < 1e-6);
+            assert!((g.position[1] - (hh - 2.0 * hh * g.uv[1])).abs() < 1e-6);
+            assert_eq!(g.position[2], 0.0);
+        }
+    }
 
     #[test]
     fn uniforms_are_normalized() {

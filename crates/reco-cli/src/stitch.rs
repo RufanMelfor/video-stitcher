@@ -38,6 +38,20 @@ pub struct StitchArgs<'a> {
     pub overlap_view: Option<&'a str>,
     /// `--overlap-opacity`.
     pub overlap_opacity: f32,
+    /// `--full-panorama` margin in degrees. See
+    /// `reco_io::stitch_job::StitchJob::full_panorama`.
+    pub full_panorama: Option<f32>,
+    /// `--full-panorama-vertical` (validated by clap): "perspective", "angle", "transverse" or "pannini".
+    pub full_panorama_vertical: &'a str,
+    /// `--full-panorama-crop-bottom` in degrees.
+    pub full_panorama_crop_bottom: f32,
+    /// `--full-panorama-tilt` in degrees (pannini only).
+    pub full_panorama_tilt: Option<f32>,
+    /// `--full-panorama-framing` (validated by clap): "field" or "coverage".
+    pub full_panorama_framing: &'a str,
+    /// `--full-panorama-native`: `Some(0)` = native size without a cap,
+    /// `Some(w)` = capped at `w` wide.
+    pub full_panorama_native: Option<u32>,
     /// Manual seam nudge. See `reco_core::calibration::Topology::seam_offset`.
     pub seam_offset: f32,
     /// Disable auto exposure/color matching at the seam. See
@@ -315,6 +329,37 @@ pub fn run_stitch(args: StitchArgs<'_>, interrupted: &Arc<AtomicBool>) -> anyhow
             mode,
             opacity: args.overlap_opacity,
         });
+    }
+    if let Some(margin) = args.full_panorama {
+        if args.model_path.is_some() {
+            anyhow::bail!(
+                "--full-panorama shows one fixed frame, so AI tracking (--model) has nothing to steer; drop one of the two"
+            );
+        }
+        if !(0.0..=30.0).contains(&margin) {
+            anyhow::bail!("--full-panorama margin must be 0 to 30 degrees, got {margin}");
+        }
+        use reco_core::render::cylindrical::VerticalMapping;
+        let vertical = match args.full_panorama_vertical {
+            "angle" => VerticalMapping::Angle,
+            "transverse" => VerticalMapping::Transverse,
+            "pannini" => VerticalMapping::Pannini,
+            _ => VerticalMapping::Perspective,
+        };
+        let source = match args.full_panorama_framing {
+            "coverage" => reco_core::render::cylindrical::FitSource::FullCoverage,
+            _ => reco_core::render::cylindrical::FitSource::FieldRoi,
+        };
+        job = job.full_panorama(reco_core::render::cylindrical::FitOptions {
+            vertical,
+            source,
+            margin_deg: margin,
+            crop_bottom_deg: args.full_panorama_crop_bottom,
+            tilt_deg: args.full_panorama_tilt,
+        });
+        if let Some(max_width) = args.full_panorama_native {
+            job = job.full_panorama_native((max_width > 0).then_some(max_width));
+        }
     }
     if let Some(t) = args.start_time {
         job = job.start_time(t);

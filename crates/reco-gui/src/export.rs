@@ -313,6 +313,65 @@ fn build_minimap(
     Ok((sink, overlay, handle, placement))
 }
 
+/// Full-panorama framing for the Export dialog's `export-view`:
+/// "panorama-view" = tilted Pannini on the field ROI (watching /
+/// coaching), "panorama-analysis" = equirectangular on everything the
+/// cameras see, no margin (analysis master). `None` for "tracking" (the
+/// perspective view) and anything unknown.
+pub fn panorama_options(view: &str) -> Option<reco_core::render::cylindrical::FitOptions> {
+    use reco_core::render::cylindrical::{FitOptions, FitSource, VerticalMapping};
+    match view {
+        "panorama-view" => Some(FitOptions {
+            vertical: VerticalMapping::Pannini,
+            source: FitSource::FieldRoi,
+            margin_deg: 3.0,
+            crop_bottom_deg: 0.0,
+            tilt_deg: None,
+        }),
+        "panorama-analysis" => Some(FitOptions {
+            vertical: VerticalMapping::Angle,
+            source: FitSource::FullCoverage,
+            margin_deg: 0.0,
+            crop_bottom_deg: 0.0,
+            tilt_deg: None,
+        }),
+        _ => None,
+    }
+}
+
+/// The panorama the export will make for `cal` and the dialog's settings:
+/// `Ok((width, height, summary))` or `Err(reason)` for the readout under
+/// the width combo. Native size assumes the source is decoded at the
+/// calibration's frame width (the export itself uses the real decoded
+/// width). `max_width` 0 = native without a cap.
+pub fn panorama_preview(
+    cal: &Calibration,
+    opts: reco_core::render::cylindrical::FitOptions,
+    max_width: u32,
+    codec: &str,
+) -> Result<(u32, u32, String), String> {
+    let input_width = cal.lenses.first().map_or(0, |l| l.width);
+    let (frame, w, h) = reco_core::render::cylindrical::CylindricalOutput::fit_for_calibration(
+        cal,
+        opts,
+        input_width,
+        Some((max_width > 0).then_some(max_width)),
+        (0, 0),
+    )
+    .map_err(|e| format!("Cannot frame this panorama: {e}"))?;
+    let mut text = format!(
+        "{w} x {h} ({:.2}:1), {:.0} deg wide. Writes a .panorama.json file next to the video.",
+        w as f32 / h as f32,
+        (2.0 * frame.half_span).to_degrees()
+    );
+    if codec == "h264" && (w > 4096 || h > 4096) {
+        text.push_str(
+            " H.264 hardware encoders stop at 4096 px: pick HEVC or AV1, or a smaller width.",
+        );
+    }
+    Ok((w, h, text))
+}
+
 /// Run a StitchJob on the worker thread.
 #[allow(clippy::too_many_arguments)]
 pub fn run_export(
@@ -350,6 +409,9 @@ pub fn run_export(
     scoreboard_replay: Option<ScoreboardReplay>,
     scoreboard_placement: reco_core::render::overlay::OverlayPlacement,
     scoreboard_style: crate::scoreboard_import::ScoreboardStyle,
+    // Fixed full-panorama output (framing, native width cap) instead of
+    // the perspective view; `None` = perspective. See `panorama_options`.
+    full_panorama: Option<(reco_core::render::cylindrical::FitOptions, Option<u32>)>,
     app_weak: slint::Weak<RecoApp>,
     interrupted: &AtomicBool,
     last_progress_at: Arc<Mutex<Option<Instant>>>,
@@ -552,6 +614,9 @@ pub fn run_export(
     .multiband_blend_enabled(multiband_blend_enabled)
     .seam_offset(seam_offset)
     .metadata_comment(metadata_comment);
+    if let Some((opts, max_width)) = full_panorama {
+        job = job.full_panorama(opts).full_panorama_native(max_width);
+    }
 
     // Real video-time fps for the replay below - distinct from the
     // encode-throughput `fps` computed inside the progress closure for the
@@ -1116,5 +1181,85 @@ pub fn run_export(
                 ExportOutcome::Failed(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reco_core::render::cylindrical::{FitSource, VerticalMapping};
+
+    /// DJI Action 4:3 rig (lens and rig values from
+    /// resources/test-data/match_clicks.json, in the current format) with
+    /// a made-up field ROI in the lower half of both images.
+    fn dji_calibration() -> Calibration {
+        let lens = serde_json::json!({
+            "width": 3840, "height": 2880, "fx": 1457.07373046875, "fy": 1457.07373046875,
+            "cx": 1920.0, "cy": 1440.0,
+            "distortion": [0.15513110160827637, 0.1371408998966217, -0.0938614010810852, 0.0041704000905156136]
+        });
+        let roi = [[0.1, 0.55], [0.9, 0.5], [0.9, 0.9], [0.1, 0.95]];
+        serde_json::from_value(serde_json::json!({
+            "lenses": [lens.clone(), lens],
+            "topology": {
+                "intersect": 0.65571, "x_ty": -0.003856, "x_rz": 0.009587, "z_rx": -0.0182,
+                "blend_width": 0.05
+            },
+            "framing": { "axis_offset": 0.190257, "tilt": 0.33161255787892263, "roll": 0.0 },
+            "field_roi": { "left": roi, "right": roi }
+        }))
+        .expect("test calibration parses")
+    }
+
+    #[test]
+    fn panorama_views_map_to_their_framing() {
+        assert_eq!(panorama_options("tracking"), None);
+        assert_eq!(panorama_options("bogus"), None);
+        let view = panorama_options("panorama-view").unwrap();
+        assert_eq!(view.vertical, VerticalMapping::Pannini);
+        assert_eq!(view.source, FitSource::FieldRoi);
+        let analysis = panorama_options("panorama-analysis").unwrap();
+        assert_eq!(analysis.vertical, VerticalMapping::Angle);
+        assert_eq!(analysis.source, FitSource::FullCoverage);
+        assert_eq!(analysis.margin_deg, 0.0);
+    }
+
+    #[test]
+    fn panorama_preview_sizes_both_views_and_caps_the_width() {
+        let cal = dji_calibration();
+        for view in ["panorama-view", "panorama-analysis"] {
+            let opts = panorama_options(view).unwrap();
+            let (w, h, text) = panorama_preview(&cal, opts, 0, "hevc").expect(view);
+            assert!(w % 2 == 0 && h % 2 == 0 && w > h, "{view}: {w}x{h}");
+            assert!(text.contains(&format!("{w} x {h}")), "{text}");
+            assert!(!text.contains("H.264"), "{text}");
+            let (cw, ch, _) = panorama_preview(&cal, opts, 2000, "hevc").unwrap();
+            assert!(cw <= 2000, "{view}: capped {cw}");
+            assert!((cw as f32 / ch as f32 - w as f32 / h as f32).abs() < 0.01);
+        }
+        // Wider than H.264 hardware allows: the readout says so.
+        let opts = panorama_options("panorama-analysis").unwrap();
+        let (w, _, text) = panorama_preview(&cal, opts, 0, "h264").unwrap();
+        assert!(w > 4096, "{w}");
+        assert!(text.contains("H.264"), "{text}");
+    }
+
+    #[test]
+    fn panorama_preview_explains_a_missing_field_roi() {
+        let mut cal = dji_calibration();
+        cal.field_roi = None;
+        let err = panorama_preview(&cal, panorama_options("panorama-view").unwrap(), 0, "hevc")
+            .unwrap_err();
+        assert!(err.contains("field ROI"), "{err}");
+        // The analysis master does not need one.
+        assert!(
+            panorama_preview(
+                &cal,
+                panorama_options("panorama-analysis").unwrap(),
+                0,
+                "hevc"
+            )
+            .is_ok()
+        );
     }
 }

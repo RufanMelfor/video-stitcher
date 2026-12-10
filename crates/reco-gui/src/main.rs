@@ -8263,6 +8263,40 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
+    // Panorama readout under the Export dialog's width combo: the size the
+    // export will have, or why this setup cannot be framed (then Start
+    // Export stays disabled). Only computed for the panorama views.
+    let app_weak = app.as_weak();
+    let state_ref = Rc::clone(&state);
+    app.on_export_panorama_changed(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(opts) = crate::export::panorama_options(app.get_export_view().as_str()) else {
+            app.set_export_panorama_info("".into());
+            app.set_export_panorama_ok(true);
+            return;
+        };
+        let s = state_ref.borrow();
+        let Some(cal) = s.calibration.as_ref() else {
+            app.set_export_panorama_info("Load a setup first.".into());
+            app.set_export_panorama_ok(false);
+            return;
+        };
+        let max_width = app.get_export_panorama_max_width().max(0) as u32;
+        match crate::export::panorama_preview(cal, opts, max_width, app.get_export_codec().as_str())
+        {
+            Ok((_, _, text)) => {
+                app.set_export_panorama_info(text.into());
+                app.set_export_panorama_ok(true);
+            }
+            Err(reason) => {
+                app.set_export_panorama_info(reason.into());
+                app.set_export_panorama_ok(false);
+            }
+        }
+    });
+
     // Label for a Quality combo entry, with the bitrate it means for the
     // current codec and resolution (same table the NVENC encoder uses).
     app.on_quality_label(|quality, codec, width, height| {
@@ -8386,9 +8420,30 @@ fn main() -> anyhow::Result<()> {
         // Snapshot all export settings. Slint properties must not be
         // read from the worker thread — only the UI thread owns them.
         let output = PathBuf::from(output_str);
-        let width = app.get_export_width() as u32;
-        let height = app.get_export_height() as u32;
+        let mut width = app.get_export_width() as u32;
+        let mut height = app.get_export_height() as u32;
         let codec_str = app.get_export_codec().to_string();
+        // Panorama views: a fixed frame at native size (optionally capped)
+        // instead of the perspective view; the width/height passed on are
+        // the expected panorama size (bitrate, file metadata), the job
+        // itself recomputes it from the real decoded width.
+        let full_panorama = match crate::export::panorama_options(app.get_export_view().as_str()) {
+            Some(opts) => {
+                let max_width = app.get_export_panorama_max_width().max(0) as u32;
+                match crate::export::panorama_preview(&cal, opts, max_width, &codec_str) {
+                    Ok((w, h, _)) => {
+                        (width, height) = (w, h);
+                        Some((opts, (max_width > 0).then_some(max_width)))
+                    }
+                    Err(reason) => {
+                        log::warn!("Export not started: {reason}");
+                        app.set_export_error_text(reason.into());
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
         let quality_str = app.get_export_quality().to_string();
         let faststart = app.get_export_faststart();
         let blend = app.get_blend_width();
@@ -8429,7 +8484,9 @@ fn main() -> anyhow::Result<()> {
             })
         };
         let autocam = crate::export::AutocamUiConfig {
-            enabled: app.get_export_autocam_enabled(),
+            // A fixed panorama has nothing to steer (the dialog also
+            // unticks tracking when a panorama view is picked).
+            enabled: app.get_export_autocam_enabled() && full_panorama.is_none(),
             model_path: app.get_export_model_path().to_string(),
             tracking_mode: app.get_export_tracking_mode().to_string(),
             detection_interval: app.get_export_detection_interval() as u32,
@@ -8600,6 +8657,7 @@ fn main() -> anyhow::Result<()> {
                 scoreboard_replay,
                 scoreboard_placement,
                 scoreboard_style,
+                full_panorama,
                 app_weak_bg,
                 &interrupted,
                 last_progress_at,

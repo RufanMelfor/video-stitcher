@@ -65,6 +65,22 @@ struct Uniforms {
     // w unused. All 1.0 = identity (the default for every other mode).
     rgb_gain: vec4<f32>,
     rgb_exp: vec4<f32>,
+    // Output projection (see `CylindricalOutput` in render/cylindrical.rs).
+    // x == 0.0: perspective - `mvp` is projection * view * model, used as is.
+    // x > 0.0: cylindrical - `mvp` is view * model only (view space,
+    //   -Z forward, +Y up) and the vertex shader maps each vertex onto a
+    //   vertical cylinder around the virtual camera:
+    //   x: half of the horizontal span in radians (clip x = theta / x)
+    //   y: centre of the vertical range, in the units w selects
+    //   z: half of the vertical range, same units
+    //   w: vertical mapping: 0 = tan(elevation) (perspective vertically),
+    //      1 = elevation in radians (equirectangular),
+    //      2 = transverse: the cylinder axis is view-space +X (horizontal);
+    //      clip x = angle along the axis / x, clip y = angle around it
+    //      3 = Pannini (d = 1): clip x = 2 tan(phi / 2) / x, clip y from
+    //      2 tan(e) / (1 + cos phi); x, y, z are in those units. The
+    //      downward tilt of the frame is part of `mvp` (the view matrix).
+    out_proj: vec4<f32>,
 };
 
 // YUV420P plane textures (Y = full res R8Unorm, U/V = half res R8Unorm)
@@ -87,7 +103,65 @@ struct VertexOutput {
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
-    out.clip_position = u.mvp * vec4<f32>(in.position, 1.0);
+    let p = u.mvp * vec4<f32>(in.position, 1.0);
+    if (u.out_proj.x > 0.0) {
+        // Cylindrical output: horizontal position is the angle around the
+        // vertical axis, vertical position is height on a unit-radius
+        // cylinder (vertical lines stay vertical). w = 1, so attributes
+        // interpolate linearly in screen space; the plane mesh is a fine
+        // grid (see `grid_vertices`), which keeps that error sub-pixel.
+        // theta: angle off the forward axis, for the wrap-around clip
+        // below. hx: horizontal output value (theta itself, except for
+        // Pannini).
+        var theta: f32;
+        var hx: f32;
+        var h: f32;
+        var z = 0.5;
+        if (u.out_proj.w > 2.5) {
+            // Pannini (d = 1): hx = 2 tan(phi / 2), h = 2 tan(e) / (1 +
+            // cos phi), phi the angle around view +Y, tan(e) = y / r. The
+            // tilt is already in the view matrix. tan(phi / 2) is written as
+            // sin / (1 + cos) to stay finite up to the clip angle.
+            let r = max(length(p.xz), 1e-6);
+            theta = atan2(p.x, -p.z);
+            let one_plus_cos = max(1.0 - p.z / r, 1e-6);
+            hx = 2.0 * (p.x / r) / one_plus_cos;
+            h = 2.0 * (p.y / r) / one_plus_cos;
+        } else if (u.out_proj.w > 1.5) {
+            // Transverse: x = angle along the view-x axis, y = angle around
+            // it. Vertices behind the camera plane are clipped.
+            let rho = max(length(p.yz), 1e-6);
+            theta = atan2(p.x, rho);
+            h = atan2(p.y, -p.z);
+            hx = theta;
+            if (p.z >= 0.0) {
+                z = 2.0;
+            }
+        } else {
+            let r = max(length(p.xz), 1e-6);
+            theta = atan2(p.x, -p.z);
+            hx = theta;
+            h = p.y / r;
+            if (u.out_proj.w > 0.5) {
+                h = atan2(p.y, r);
+            }
+        }
+        // Vertices more than 135 degrees off-axis are pushed outside the
+        // depth range, so a triangle that wraps around behind the camera
+        // (theta jumping from +pi to -pi) is clipped instead of smeared
+        // across the whole frame.
+        if (abs(theta) > 2.356) {
+            z = 2.0;
+        }
+        out.clip_position = vec4<f32>(
+            hx / u.out_proj.x,
+            (h - u.out_proj.y) / u.out_proj.z,
+            z,
+            1.0,
+        );
+    } else {
+        out.clip_position = p;
+    }
     out.uv = in.uv;
     return out;
 }

@@ -552,6 +552,26 @@ impl Executor {
         }
     }
 
+    /// Render a fixed cylindrical full-panorama frame (`None` = the
+    /// normal perspective viewport). The CPU executor has no cylindrical
+    /// path, so it refuses instead of silently rendering perspective.
+    #[cfg(feature = "gpu")]
+    pub fn set_cylindrical_output(
+        &mut self,
+        output: Option<crate::render::cylindrical::CylindricalOutput>,
+    ) -> Result<(), &'static str> {
+        match self {
+            Executor::Cpu(_) if output.is_some() => {
+                Err("the CPU executor cannot render a cylindrical full-panorama output")
+            }
+            Executor::Cpu(_) => Ok(()),
+            Executor::Gpu(g) => {
+                g.pipeline.set_cylindrical_output(output);
+                Ok(())
+            }
+        }
+    }
+
     /// Set the universal color grade (brightness/saturation/gamma). A
     /// no-op on the CPU executor - it's a headless correctness oracle
     /// with no GPU compute pass to run the color grade shader on.

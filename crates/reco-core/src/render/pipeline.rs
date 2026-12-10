@@ -950,6 +950,21 @@ impl StitchPipeline {
         self.renderer.overlap_view()
     }
 
+    /// Render a fixed cylindrical full-panorama frame instead of the
+    /// perspective viewport. See
+    /// [`super::renderer::Renderer::set_cylindrical_output`].
+    pub fn set_cylindrical_output(
+        &mut self,
+        output: Option<super::cylindrical::CylindricalOutput>,
+    ) {
+        self.renderer.set_cylindrical_output(output);
+    }
+
+    /// See [`Self::set_cylindrical_output`].
+    pub fn cylindrical_output(&self) -> Option<super::cylindrical::CylindricalOutput> {
+        self.renderer.cylindrical_output()
+    }
+
     /// Set the ground-plane tilt correction for the x-plane (per-frame
     /// uniform; no scene rebuild). See
     /// [`crate::calibration::Topology::ground_tilt_x`].

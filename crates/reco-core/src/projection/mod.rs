@@ -304,20 +304,34 @@ pub fn camera_to_panorama(
     calibration: &Calibration,
     scene: &SceneGeometry,
 ) -> Option<ViewportPosition> {
+    let world_point = camera_to_world(camera, norm_x, norm_y, calibration, scene)?;
+
+    // World point -> yaw/pitch
+    let dir = (world_point - Point3::from(Vector3::from(scene.camera_position))).normalize();
+    Some(direction_to_yaw_pitch(&dir, &scene.camera_position))
+}
+
+/// Map a normalized camera pixel `[0,1]` to the 3D world point where it
+/// lands on that camera's stitch plane.
+///
+/// Same mapping as [`camera_to_panorama`] (inverse KB4 fisheye, then the
+/// plane's model matrix), stopping before the yaw/pitch decomposition so
+/// callers can project the point into a view of their own, e.g. the
+/// cylindrical full-panorama output. Returns `None` when the inverse
+/// distortion does not converge.
+pub fn camera_to_world(
+    camera: CameraId,
+    norm_x: f32,
+    norm_y: f32,
+    calibration: &Calibration,
+    scene: &SceneGeometry,
+) -> Option<Point3<f32>> {
     let params = match camera {
         CameraId::Left => &calibration.lenses[0],
         CameraId::Right => &calibration.lenses[1],
     };
-
-    // Step 1: Inverse fisheye - camera pixel [0,1] -> plane UV (extended space)
     let plane_uv = inverse_fisheye(norm_x as f64, norm_y as f64, params)?;
-
-    // Step 2: Plane UV -> 3D world point
-    let world_point = plane_uv_to_world(plane_uv, camera, scene);
-
-    // Step 3: World point -> yaw/pitch
-    let dir = (world_point - Point3::from(Vector3::from(scene.camera_position))).normalize();
-    Some(direction_to_yaw_pitch(&dir, &scene.camera_position))
+    Some(plane_uv_to_world(plane_uv, camera, scene))
 }
 
 // ---- Internal functions ----

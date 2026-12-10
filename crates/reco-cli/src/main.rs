@@ -294,6 +294,58 @@ enum Commands {
         #[arg(long, default_value_t = 0.5)]
         overlap_opacity: f32,
 
+        /// Render one fixed cylindrical frame that shows the whole field
+        /// instead of a perspective view, framed on the setup's field ROI
+        /// plus this many degrees on every side (0 to 30; flag alone = 3).
+        /// Needs a field ROI in the setup; cannot be combined with --model.
+        /// The frame matches the --width/--height aspect without
+        /// stretching; if the size is wider than the field can fill, the
+        /// error names the widest ratio. H.264 hardware encoders stop at
+        /// 4096 wide; use --codec hevc or av1 for wider output.
+        #[arg(long, value_name = "MARGIN_DEG", num_args = 0..=1, default_missing_value = "3")]
+        full_panorama: Option<f32>,
+
+        /// Vertical scale of --full-panorama. "perspective": heights keep
+        /// their proportions, but a steep near touchline under a mast is
+        /// magnified. "angle": the same rows per degree top to bottom, so
+        /// the near field is not magnified and the frame is wider.
+        /// "transverse": the cylinder axis runs along the touchline, so
+        /// lines parallel to it stay straight (no U-shape, nothing cut
+        /// off); goal posts lean away from the centre. "pannini": Pannini
+        /// projection tilted down at the field (see --full-panorama-tilt);
+        /// the near touchline bends much less than with "angle".
+        #[arg(long, value_parser = ["perspective", "angle", "transverse", "pannini"], default_value = "perspective", requires = "full_panorama")]
+        full_panorama_vertical: String,
+
+        /// Degrees cut off the bottom of the --full-panorama frame (0 to
+        /// 60). Removes the near foreground and most of the U-shaped
+        /// curve of the near touchline. The log prints the output ratio
+        /// the cropped frame needs; a different --width/--height ratio
+        /// adds view on the short side.
+        #[arg(long, default_value_t = 0.0, requires = "full_panorama")]
+        full_panorama_crop_bottom: f32,
+
+        /// Downward tilt of the "pannini" --full-panorama-vertical frame,
+        /// degrees below the level horizon (-10 to 80). Omit to aim at the
+        /// middle of the field ROI (the log prints the tilt used).
+        #[arg(long, value_name = "DEG", requires = "full_panorama")]
+        full_panorama_tilt: Option<f32>,
+
+        /// What --full-panorama frames. "field": the setup's field ROI
+        /// plus the margin (needs a field ROI). "coverage": everything
+        /// either camera sees, up to 80 degrees above/below the horizon,
+        /// with curved black borders where no camera sees; for analysis
+        /// masters (pass --full-panorama 0 for no margin).
+        #[arg(long, value_parser = ["field", "coverage"], default_value = "field", requires = "full_panorama")]
+        full_panorama_framing: String,
+
+        /// Size the --full-panorama output from the framed area at the
+        /// source's pixels per degree (at the lens centre) instead of
+        /// --width/--height, which are then ignored. An optional value
+        /// caps the width; the height scales with it.
+        #[arg(long, value_name = "MAX_WIDTH", num_args = 0..=1, default_missing_value = "0", requires = "full_panorama")]
+        full_panorama_native: Option<u32>,
+
         /// Manual nudge of the seam position, in plane-local UV units
         /// (same space as `--blend`). `0.0` (default) = seam sits exactly
         /// where the setup's geometry puts it. Positive/negative
@@ -1350,6 +1402,12 @@ fn main() -> anyhow::Result<()> {
             show_seam_line,
             overlap_view,
             overlap_opacity,
+            full_panorama,
+            full_panorama_vertical,
+            full_panorama_crop_bottom,
+            full_panorama_tilt,
+            full_panorama_framing,
+            full_panorama_native,
             seam_offset,
             no_color_match,
             color_gamma_left,
@@ -1406,6 +1464,12 @@ fn main() -> anyhow::Result<()> {
                 show_seam_line,
                 overlap_view: overlap_view.as_deref(),
                 overlap_opacity,
+                full_panorama,
+                full_panorama_vertical: &full_panorama_vertical,
+                full_panorama_crop_bottom,
+                full_panorama_tilt,
+                full_panorama_framing: &full_panorama_framing,
+                full_panorama_native,
                 seam_offset,
                 no_color_match,
                 color_gamma_left,
