@@ -8,12 +8,12 @@ Stitch two camera feeds into a seamless panoramic sports view with AI-powered au
 
 ## Features
 
-- **GPU-first pipeline** - Real-time stitching via wgpu 28 (Vulkan / Metal / DX12). Upstream reports 500+ fps for stitching alone on modern desktop GPUs; on the tested RTX 3060 Ti a full export with AI tracking runs at roughly 18-31 fps (see `docs/async-detect-benchmark-v054.md`)
+- **GPU-first pipeline** - Real-time stitching via wgpu 28 (Vulkan / Metal / DX12). Upstream reports 500+ fps for stitching alone on modern desktop GPUs; a full export with AI tracking (TensorRT, 2560x1440 HEVC) runs at about 83 fps on an RTX 5070 Ti and roughly 18-31 fps on an RTX 3060 Ti (see `docs/async-detect-benchmark-v054.md`)
 - **Zero-copy decode** - Windows: D3D11VA (NVIDIA tested). macOS: VideoToolbox + Metal zero-copy decode, Metal stitching and VideoToolbox hardware encoding verified on Apple Silicon (M4 Pro, synthetic clips). NVDEC on Linux is upstream code, **untested in this fork**
 - **AI ball + player tracking** - YOLO detection on ONNX (CPU / CUDA / CoreML / NCNN) or native TensorRT `.engine`, with anticipatory lookahead smoothing and density-peak player clustering
 - **Automatic calibration** - AKAZE feature matching with IMU / audio cross-correlation for temporal sync, Gyroflow lens profiles
 - **Live production** - *(upstream code, untested in this fork)* GStreamer camera ingest (Linux / Jetson CSI), push-based `StitchCore::submit_frame_*` for OBS and live streams, replay ring buffer, stacked-video pack/unpack
-- **Platforms** - **Windows 11 + NVIDIA (RTX 3060 Ti) is the only tested combination.** The Linux, macOS, Jetson and OBS code paths come from upstream and have not been run in this fork, and they have not been built in CI recently. The known compile breaks on Linux/macOS (an ungated Windows-only function in `reco-core`, found by CI on 2026-10-21, and the Metal detector in `reco-detect`) have been fixed, but not yet verified on a real Linux or macOS machine. A community member reports the GUI starting on macOS (Apple Silicon, M4 Pro) with these fixes, see [issue #1](https://github.com/RufanMelfor/video-stitcher/issues/1). Other changes made here also affect every platform (Skia renderer, patched `vendor/` crates). See [Tested hardware](#tested-hardware).
+- **Platforms** - **Windows 11 + NVIDIA (RTX 5070 Ti, earlier RTX 3060 Ti) is the only tested combination.** The Linux, macOS, Jetson and OBS code paths come from upstream and have not been run in this fork, and they have not been built in CI recently. The known compile breaks on Linux/macOS (an ungated Windows-only function in `reco-core`, found by CI on 2026-10-21, and the Metal detector in `reco-detect`) have been fixed, but not yet verified on a real Linux or macOS machine. A community member reports the GUI starting on macOS (Apple Silicon, M4 Pro) with these fixes, see [issue #1](https://github.com/RufanMelfor/video-stitcher/issues/1). Other changes made here also affect every platform (Skia renderer, patched `vendor/` crates). See [Tested hardware](#tested-hardware).
 
 > **Do not install an upstream reco build over this one.** Settings and
 > calibration files are not interchangeable between the two.
@@ -21,7 +21,8 @@ Stitch two camera feeds into a seamless panoramic sports view with AI-powered au
 ## Tested hardware
 
 This fork has been developed and tested **only on Windows 11 with an NVIDIA
-GeForce RTX 3060 Ti (8 GB)**, using the TensorRT build and DJI Osmo Action 4
+GeForce RTX 5070 Ti (16 GB)** (CUDA 13.2, TensorRT 10.16; earlier on an RTX
+3060 Ti, 8 GB), using the TensorRT build and DJI Osmo Action 4
 footage (3840x2880 HEVC, 8/10-bit). Other operating systems (Linux, macOS),
 other GPUs (AMD, Intel, other NVIDIA cards) and other cameras are **untested**:
 they may work, but there is no guarantee and no support. The inherited
@@ -30,7 +31,7 @@ since this fork diverged.
 
 ## What this fork adds
 
-RECO Panopitch 1.0.0-beta.2 is based on reco v0.5.4 plus our own additions. It is a modified version of [reco-project/video-stitcher](https://github.com/reco-project/video-stitcher)
+RECO Panopitch 1.0.0-beta.3 is based on reco v0.5.4 plus our own additions. It is a modified version of [reco-project/video-stitcher](https://github.com/reco-project/video-stitcher)
 (AGPL-3.0). It branched from upstream around v0.5.3 (June 2026); later upstream
 fixes up to v0.5.4 were ported by hand. Roughly 300 commits and 85k added lines
 (excluding vendored code and lock files) sit on top of upstream v0.5.4, covering the items below. Features marked *(PR)* are

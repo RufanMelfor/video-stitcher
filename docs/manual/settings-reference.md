@@ -34,7 +34,7 @@ so their defaults only apply until you pick one.
 
 | Setting | Range | Default | What it does |
 |---|---|---|---|
-| Rig tilt | -30 to 30 | 0.0 | Forward/backward lean of the camera rig; straightens vertical lines at the panorama edges. |
+| Rig tilt | -60 to 60 | 0.0 | Forward/backward lean of the camera rig; straightens vertical lines at the panorama edges. |
 | Rig roll | -15 to 15 | 0.0 | Side-to-side tilt of the camera rig. |
 
 ### Detection Zones
@@ -51,8 +51,9 @@ so their defaults only apply until you pick one.
 | Auto-cut lead-in + pauses |  | off | Adds cut ranges for the dead time before kickoff and any logged pause, keeping the seconds of context set below at each boundary. Only from period_start(1)/pause_start/pause_end events actually in the log - won't guess at a break you forgot to mark with Pause. Doesn't touch cut ranges you added or edited by hand. |
 | Pause cut |  |  | Seconds of play kept around every cut-out pause: before it, so the incident that stopped play is still in the export, and after it, so the restart is not cut into. |
 | Match trim |  |  | Seconds kept outside the match itself: lead-in before kickoff, and how long the export keeps running past the final whistle. These two move the export start/end time, not a cut range. |
-| Highlights only (goals) |  | off | Export only the goals: one clip per logged goal, spliced together. Sets the export start, end and cut ranges for you, and renames the output so it cannot overwrite the full match. Turning this on turns auto-cut off - it already excludes everything that is not a goal. |
+| Highlights only (goals + highlights) |  | off | Export only the goals and the moments flagged with the Match Logger's Highlight button: one clip each, spliced together. Sets the export start, end and cut ranges for you, and renames the output so it cannot overwrite the full match. Turning this on turns auto-cut off - it already excludes everything that is not a goal. |
 | Goal clip |  |  | How much of each goal to keep. The lead reaches back further than the trail on purpose: the goal is logged after the ball is in, so the build-up sits before the logged moment while only the celebration follows it. |
+| Highlight clip |  |  | How much of each moment flagged with the Match Logger's Highlight button to keep (big chances, saves). Shorter trail than a goal: there is no celebration to cover. |
 | s fade to black between clips |  |  | Fade to black between two goal clips instead of a hard cut: the picture fades out at the end of one clip and back in at the start of the next, over this many seconds each way. It adds no screen time and shows no caption. 0 = hard cut. |
 
 ## Audio Sync Waveform
