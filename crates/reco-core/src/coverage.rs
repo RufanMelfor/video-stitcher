@@ -593,8 +593,8 @@ mod tests {
         let ppr = native_px_per_rad(&cal, 3840).unwrap();
         assert!((ppr - 1800.0).abs() < 1e-3, "{ppr}");
         let (c, w, h) = CylindricalOutput::fit_native(&cal, &scene, opts, ppr, None).unwrap();
-        assert!(w % 2 == 0 && h % 2 == 0);
-        // Even rounding of both sides moves the width by a pixel or two.
+        assert!(w % 4 == 0 && h % 2 == 0);
+        // Rounding to the NV12 alignment moves the width by a pixel or two.
         let native_w = 2.0 * c.half_span * ppr;
         assert!(
             (native_w / w as f32 - 1.0).abs() < 1e-3,
@@ -615,8 +615,21 @@ mod tests {
         // A width cap scales both sides down proportionally.
         let (_, w2, h2) =
             CylindricalOutput::fit_native(&cal, &scene, opts, ppr, Some(w / 2)).unwrap();
-        assert_eq!(w2, w / 2 + (w / 2) % 2);
+        assert!(w2 <= w / 2 && w / 2 - w2 < 4 && w2 % 4 == 0, "{w2} vs {w}");
         assert!((h2 as f32 - h as f32 / 2.0).abs() <= 2.0, "{h2} vs {h}");
+        // Every native size meets the NV12 converter's alignment (width a
+        // multiple of 4, height even), also under a cap that is not.
+        for step in 0..40 {
+            let ppr = 900.0 + 13.7 * step as f32;
+            for cap in [None, Some(4330), Some(3841)] {
+                let (_, w, h) =
+                    CylindricalOutput::fit_native(&cal, &scene, opts, ppr, cap).unwrap();
+                assert!(w % 4 == 0 && h % 2 == 0, "{w}x{h} at {ppr} cap {cap:?}");
+                if let Some(m) = cap {
+                    assert!(w <= m, "{w} over cap {m}");
+                }
+            }
+        }
         // No field ROI is needed for full coverage, but is for FieldRoi.
         assert!(matches!(
             CylindricalOutput::fit(

@@ -31,7 +31,7 @@ since this fork diverged.
 
 ## What this fork adds
 
-RECO Panopitch 1.0.0-beta.4 is based on reco v0.5.4 plus our own additions. It is a modified version of [reco-project/video-stitcher](https://github.com/reco-project/video-stitcher)
+RECO Panopitch 1.0.0-beta.5 is based on reco v0.5.4 plus our own additions. It is a modified version of [reco-project/video-stitcher](https://github.com/reco-project/video-stitcher)
 (AGPL-3.0). It branched from upstream around v0.5.3 (June 2026); later upstream
 fixes up to v0.5.4 were ported by hand. Roughly 300 commits and 85k added lines
 (excluding vendored code and lock files) sit on top of upstream v0.5.4, covering the items below. Features marked *(PR)* are
@@ -310,6 +310,10 @@ This fork exists because of other people's work. Thank you:
 - **Bjorn Zelter** ([@wendibus](https://github.com/wendibus)): the HTML scoreboard
   system (`reco-scoreboard`, `scoreboards/`, upstream PR #474), which we ported, and
   the player tracker in `reco-minimap`, taken from his `reco-minimap` repository.
+- **Glen Young** (kakabeka, [@KTGlem](https://github.com/KTGlem)): the tilted Pannini
+  view for watching a whole field, from his
+  [dual-dji-pannini-stitch](https://github.com/KTGlem/dual-dji-pannini-stitch). Our
+  full-panorama "Full field" export is an independent implementation of that idea.
 - **[Gyroflow](https://github.com/gyroflow/gyroflow)** and **Adrian Eddy**:
   the architecture that inspired our GPU interop, the CC0 lens-profile database
   and the `telemetry-parser` crate used for IMU data.
