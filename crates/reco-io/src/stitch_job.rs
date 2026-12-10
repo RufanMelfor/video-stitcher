@@ -1932,7 +1932,16 @@ impl StitchJob {
             describe_path_opt(&self.events_path)
         );
         let _ = writeln!(out, "\n--- AI tracking / autocam ---");
-        out.push_str(&self.describe_autocam_snapshot());
+        if self.full_panorama.is_some() {
+            // The dialog's tracking sliders are still in the snapshot but
+            // do nothing for one fixed frame; listing them misleads.
+            let _ = writeln!(
+                out,
+                "  not used: a full-panorama export is one fixed frame (dialog AI settings ignored)"
+            );
+        } else {
+            out.push_str(&self.describe_autocam_snapshot());
+        }
         let _ = writeln!(
             out,
             "Lookahead buffer: {}",
