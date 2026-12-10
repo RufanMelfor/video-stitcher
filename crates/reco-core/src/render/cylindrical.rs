@@ -33,22 +33,28 @@ use nalgebra::{Isometry3, Matrix4, Point3, Rotation3, Unit, UnitQuaternion, Vect
 /// How elevation (angle above/below the horizon) maps to output rows.
 /// Horizontally both are linear in angle, and in both a vertical line
 /// in the world stays vertical in the output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+///
+/// Serialised (in [`PanoramaMetadata`]) by projection name: `cylindrical`,
+/// `equirectangular`, `transverse_cylindrical`, `pannini`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum VerticalMapping {
     /// Height on a unit-radius cylinder (`tan(elevation)`): perspective
     /// vertically, so heights keep their proportions, but steep views
     /// down (the near touchline under a mast) get magnified.
     #[default]
+    #[serde(rename = "cylindrical")]
     Perspective,
     /// Elevation angle itself (equirectangular): every degree gets the
     /// same number of rows, so the near field is not magnified and the
     /// frame is wider for the same field.
+    #[serde(rename = "equirectangular")]
     Angle,
     /// Cylinder axis horizontal and along the touchline instead of
     /// vertical: output x is the angle along the axis, output y the angle
     /// around it. Every world line parallel to the touchline is a straight
     /// horizontal line (no U-shaped near line, nothing cut off), at the
     /// cost of posts and other verticals leaning away from the centre.
+    #[serde(rename = "transverse_cylindrical")]
     Transverse,
     /// Pannini (d = 1) with its axis tilted down at the field
     /// ([`FitOptions::tilt_deg`]): output x is `2 tan(phi / 2)` and output y
@@ -60,6 +66,7 @@ pub enum VerticalMapping {
     /// not just a vertical scale. Idea credit: Glen Young's
     /// dual-dji-pannini-stitch (tilted Pannini masters); this is an
     /// independent implementation of the published Pannini formula.
+    #[serde(rename = "pannini")]
     Pannini,
 }
 
@@ -96,12 +103,36 @@ impl VerticalMapping {
     }
 }
 
-/// How a [`CylindricalOutput`] is framed around the field ROI.
+/// What a [`CylindricalOutput`] is framed on. Serialised as `field_roi` /
+/// `full_coverage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FitSource {
+    /// The setup's field ROI: the pitch plus [`FitOptions::margin_deg`].
+    /// Keeps sky and foreground out; needs a field ROI.
+    #[default]
+    FieldRoi,
+    /// Everything either camera sees (see
+    /// [`crate::coverage::visible_boundary_points`]), up to
+    /// [`FULL_COVERAGE_MAX_ELEVATION_DEG`] above or below the level
+    /// horizon. Nothing is cropped, so the frame has curved black borders
+    /// where no camera sees. For analysis masters; no field ROI needed.
+    FullCoverage,
+}
+
+/// Elevation bound of [`FitSource::FullCoverage`], degrees: a rig on a
+/// mast can see past straight down, which no cylinder can show.
+pub const FULL_COVERAGE_MAX_ELEVATION_DEG: f64 = 80.0;
+
+/// How a [`CylindricalOutput`] is framed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FitOptions {
     /// Vertical mapping; see [`VerticalMapping`].
     pub vertical: VerticalMapping,
-    /// Extra view added on every side of the ROI, degrees (0 to 30).
+    /// What to frame on; see [`FitSource`].
+    pub source: FitSource,
+    /// Extra view added on every side of the framed area, degrees (0 to
+    /// 30).
     pub margin_deg: f32,
     /// Degrees cut off the bottom edge, after the margin (0 to 60). Removes
     /// the near foreground (and with it most of the U-shaped curve of the
@@ -121,6 +152,7 @@ impl Default for FitOptions {
     fn default() -> Self {
         Self {
             vertical: VerticalMapping::default(),
+            source: FitSource::default(),
             margin_deg: 3.0,
             crop_bottom_deg: 0.0,
             tilt_deg: None,
@@ -238,14 +270,80 @@ impl CylindricalOutput {
         self.vertical.horizontal_to_unit(self.half_span) / self.h_half
     }
 
-    /// Fit a frame around the calibration's field ROI.
+    /// Fit a frame around what `opts.source` selects (the field ROI or the
+    /// whole camera coverage).
     ///
     /// `opts.margin_deg` is added on every side and `opts.crop_bottom_deg`
     /// is then cut off the bottom. The frame is then widened in one
     /// direction so its aspect matches `output_width / output_height`
-    /// exactly, so nothing is stretched; the ROI stays centred. To show
-    /// exactly the cropped ROI, pick an output ratio equal to
-    /// [`Self::natural_aspect`] (the export log prints it).
+    /// exactly, so nothing is stretched; the framed area stays centred. To
+    /// show exactly that area, pick an output ratio equal to
+    /// [`Self::natural_aspect`] (the export log prints it), or use
+    /// [`Self::fit_native`].
+    pub fn fit(
+        calibration: &Calibration,
+        scene: &SceneGeometry,
+        opts: FitOptions,
+        output_width: u32,
+        output_height: u32,
+    ) -> Result<Self, CylindricalFitError> {
+        let points = source_points(calibration, scene, opts.source)?;
+        Natural::fit(
+            &points,
+            &scene.camera_position,
+            calibration.framing.tilt as f32,
+            calibration.framing.roll as f32,
+            opts,
+        )?
+        .with_aspect(output_width, output_height)
+    }
+
+    /// Fit at the framed area's own aspect and pick the output size that
+    /// keeps `px_per_rad` pixels per radian at the frame centre (see
+    /// [`native_px_per_rad`]), so the output has roughly the source's
+    /// detail where the lenses are sharpest. Both sides are even (video
+    /// encoders need that). With `max_width`, a wider native size is
+    /// scaled down proportionally. Returns the frame and `(width, height)`.
+    pub fn fit_native(
+        calibration: &Calibration,
+        scene: &SceneGeometry,
+        opts: FitOptions,
+        px_per_rad: f32,
+        max_width: Option<u32>,
+    ) -> Result<(Self, u32, u32), CylindricalFitError> {
+        if !(px_per_rad.is_finite() && px_per_rad > 0.0) {
+            return Err(CylindricalFitError::InvalidInput(
+                "pixels per radian must be positive",
+            ));
+        }
+        if max_width == Some(0) {
+            return Err(CylindricalFitError::InvalidInput("max width is zero"));
+        }
+        let points = source_points(calibration, scene, opts.source)?;
+        let natural = Natural::fit(
+            &points,
+            &scene.camera_position,
+            calibration.framing.tilt as f32,
+            calibration.framing.roll as f32,
+            opts,
+        )?;
+        let u_half = natural.vertical.horizontal_to_unit(natural.half_span);
+        let v_half = 0.5 * (natural.hi - natural.lo);
+        let mut w = 2.0 * u_half * px_per_rad;
+        let mut h = 2.0 * v_half * px_per_rad;
+        if let Some(m) = max_width
+            && w > m as f32
+        {
+            h *= m as f32 / w;
+            w = m as f32;
+        }
+        let even = |x: f32| ((x / 2.0).round() as u32).max(1) * 2;
+        let (w, h) = (even(w), even(h));
+        Ok((natural.with_aspect(w, h)?, w, h))
+    }
+
+    /// Fit a frame around the calibration's field ROI: [`Self::fit`] with
+    /// `opts.source` forced to [`FitSource::FieldRoi`].
     pub fn fit_to_field_roi(
         calibration: &Calibration,
         scene: &SceneGeometry,
@@ -253,6 +351,72 @@ impl CylindricalOutput {
         output_width: u32,
         output_height: u32,
     ) -> Result<Self, CylindricalFitError> {
+        Self::fit(
+            calibration,
+            scene,
+            FitOptions {
+                source: FitSource::FieldRoi,
+                ..opts
+            },
+            output_width,
+            output_height,
+        )
+    }
+
+    /// Fit a frame around arbitrary world points (see [`Self::fit`]).
+    /// `camera_position`, `rig_tilt` and `rig_roll` are the scene camera
+    /// position and the calibration's rig tilt/roll, as for
+    /// [`cylinder_view`]. `opts.source` only changes how strictly the
+    /// points must fit (see [`FitSource::FullCoverage`]).
+    pub fn fit_to_world_points(
+        points: &[Point3<f32>],
+        camera_position: &[f32; 3],
+        rig_tilt: f32,
+        rig_roll: f32,
+        opts: FitOptions,
+        output_width: u32,
+        output_height: u32,
+    ) -> Result<Self, CylindricalFitError> {
+        Natural::fit(points, camera_position, rig_tilt, rig_roll, opts)?
+            .with_aspect(output_width, output_height)
+    }
+
+    /// The view matrix the renderer uses for this frame.
+    pub fn view(&self, camera_position: &[f32; 3], rig_tilt: f32, rig_roll: f32) -> Matrix4<f32> {
+        pitch_matrix(self.pitch) * cylinder_view(camera_position, self.yaw, rig_tilt, rig_roll)
+    }
+}
+
+/// Source pixels per radian at the lens centre of the sharper camera,
+/// scaled from the calibration's frame size to the decoded input width:
+/// near the optical axis a KB4 lens maps `fx` pixels per radian. The
+/// stitch model's virtual eye is not exactly at the lens centres, so this
+/// is approximate ("native" detail at the frame centre, not a promise for
+/// every pixel). `None` without two lenses.
+pub fn native_px_per_rad(calibration: &Calibration, input_width: u32) -> Option<f32> {
+    let lenses = calibration.lenses.get(0..2)?;
+    lenses
+        .iter()
+        .filter(|l| l.width > 0 && l.fx > 0.0)
+        .map(|l| (l.fx * input_width as f64 / l.width as f64) as f32)
+        .reduce(f32::max)
+}
+
+/// World points to frame for `source`.
+fn source_points(
+    calibration: &Calibration,
+    scene: &SceneGeometry,
+    source: FitSource,
+) -> Result<Vec<Point3<f32>>, CylindricalFitError> {
+    if source == FitSource::FullCoverage {
+        let points =
+            crate::coverage::visible_boundary_points(calibration, FULL_COVERAGE_MAX_ELEVATION_DEG);
+        if points.is_empty() {
+            return Err(CylindricalFitError::NoMappablePoints);
+        }
+        return Ok(points);
+    }
+    {
         let roi = calibration
             .field_roi
             .as_ref()
@@ -284,36 +448,44 @@ impl CylindricalOutput {
         if points.is_empty() {
             return Err(CylindricalFitError::NoMappablePoints);
         }
-        Self::fit_to_world_points(
-            &points,
-            &scene.camera_position,
-            calibration.framing.tilt as f32,
-            calibration.framing.roll as f32,
-            opts,
-            output_width,
-            output_height,
-        )
+        Ok(points)
     }
+}
 
-    /// Fit a frame around arbitrary world points (see
-    /// [`Self::fit_to_field_roi`]). `camera_position`, `rig_tilt` and
-    /// `rig_roll` are the scene camera position and the calibration's
-    /// rig tilt/roll, as for [`cylinder_view`].
-    pub fn fit_to_world_points(
+/// A fitted frame at the framed area's own aspect, before
+/// [`Natural::with_aspect`] grows one side to the output's ratio.
+struct Natural {
+    vertical: VerticalMapping,
+    yaw: f32,
+    pitch: f32,
+    /// Half of the horizontal span, radians.
+    half_span: f32,
+    /// Vertical range, in the mapping's units.
+    lo: f32,
+    hi: f32,
+    /// Error for a vertical range that cannot grow enough.
+    too_wide: CylindricalFitError,
+}
+
+impl Natural {
+    fn fit(
         points: &[Point3<f32>],
         camera_position: &[f32; 3],
         rig_tilt: f32,
         rig_roll: f32,
         opts: FitOptions,
-        output_width: u32,
-        output_height: u32,
     ) -> Result<Self, CylindricalFitError> {
         let FitOptions {
             vertical,
+            source,
             margin_deg,
             crop_bottom_deg,
             tilt_deg,
         } = opts;
+        // Coverage points can reach the elevation bound and the widest
+        // span on purpose: clamp to what a frame can show instead of
+        // refusing.
+        let clamp = source == FitSource::FullCoverage;
         if let Some(t) = tilt_deg {
             if vertical != VerticalMapping::Pannini {
                 return Err(CylindricalFitError::InvalidInput(
@@ -325,9 +497,6 @@ impl CylindricalOutput {
                     "tilt must be -10 to 80 degrees",
                 ));
             }
-        }
-        if output_width == 0 || output_height == 0 {
-            return Err(CylindricalFitError::InvalidInput("output size is zero"));
         }
         if !(0.0..=30.0).contains(&margin_deg) {
             return Err(CylindricalFitError::InvalidInput(
@@ -355,11 +524,19 @@ impl CylindricalOutput {
             if mid.abs() < 1e-5 {
                 break;
             }
-            let plus = ranges(points, camera_position, yaw + mid, rig_tilt, rig_roll, tv)?;
-            let minus = ranges(points, camera_position, yaw - mid, rig_tilt, rig_roll, tv)?;
-            let mid_plus = (0.5 * (plus.0 + plus.1)).abs();
-            let mid_minus = (0.5 * (minus.0 + minus.1)).abs();
-            yaw += if mid_plus <= mid_minus { mid } else { -mid };
+            // A trial yaw that turns points out of view (behind a
+            // transverse axis) counts as the worse side, not as a failure.
+            let off = |y: f32| {
+                ranges(points, camera_position, y, rig_tilt, rig_roll, tv)
+                    .ok()
+                    .map(|r| (0.5 * (r.0 + r.1)).abs())
+            };
+            yaw += match (off(yaw + mid), off(yaw - mid)) {
+                (Some(p), Some(m)) if p <= m => mid,
+                (Some(_), Some(_)) | (None, Some(_)) => -mid,
+                (Some(_), None) => mid,
+                (None, None) => break,
+            };
         }
         let (t_min, t_max, e_lo, e_hi) =
             ranges(points, camera_position, yaw, rig_tilt, rig_roll, tv)?;
@@ -369,7 +546,7 @@ impl CylindricalOutput {
         let limit = 85f32.to_radians();
         // (half span as an angle, vertical low/high in the mapping's units,
         // pitch, error to return when the field does not fit).
-        let (mut half_span, lo, hi, pitch, too_wide) = if vertical == VerticalMapping::Pannini {
+        let (half_span, lo, hi, pitch, too_wide) = if vertical == VerticalMapping::Pannini {
             // Tilt the frame down (default: at the middle of the field's
             // elevation range), then measure every point in that frame.
             // The vertical value depends on both angles, so the range is
@@ -387,6 +564,9 @@ impl CylindricalOutput {
                 let v = view.transform_point(p);
                 let r = (v.x * v.x + v.z * v.z).sqrt();
                 if r < 1e-6 {
+                    if clamp {
+                        continue;
+                    }
                     return Err(CylindricalFitError::TooWide {
                         span_deg: f32::NAN,
                         elev_min_deg: -90.0,
@@ -402,13 +582,16 @@ impl CylindricalOutput {
                 lo = lo.min(k * (e - margin).clamp(-limit, limit).tan());
                 hi = hi.max(k * (e + margin).clamp(-limit, limit).tan());
             }
-            let half_span = phi_max + margin;
+            let mut half_span = phi_max + margin;
             let too_wide = CylindricalFitError::TooWide {
                 span_deg: (2.0 * half_span).to_degrees(),
                 elev_min_deg: (e_min - pitch).to_degrees(),
                 elev_max_deg: (e_max - pitch).to_degrees(),
             };
-            if e_min <= -limit || e_max >= limit || half_span > MAX_HALF_SPAN {
+            if clamp {
+                // lo/hi are already clamped per point.
+                half_span = half_span.min(MAX_HALF_SPAN);
+            } else if e_min <= -limit || e_max >= limit || half_span > MAX_HALF_SPAN {
                 return Err(too_wide);
             }
             // The crop is an angle at the centre column, where the
@@ -423,10 +606,15 @@ impl CylindricalOutput {
             }
             (half_span, lo, hi, pitch, too_wide)
         } else {
-            let half_span = 0.5 * (t_max - t_min) + margin;
+            let mut half_span = 0.5 * (t_max - t_min) + margin;
             // Vertical margin as an angle, converted to the mapping's units.
-            let e_min = e_lo - margin + crop;
-            let e_max = e_hi + margin;
+            let mut e_min = e_lo - margin + crop;
+            let mut e_max = e_hi + margin;
+            if clamp {
+                let edge = limit - 0.01;
+                half_span = half_span.min(MAX_HALF_SPAN);
+                (e_min, e_max) = (e_min.max(-edge), e_max.min(edge));
+            }
             if e_max - e_min < 0.02 {
                 return Err(CylindricalFitError::InvalidInput(
                     "the bottom crop leaves no vertical range",
@@ -448,6 +636,37 @@ impl CylindricalOutput {
                 too_wide,
             )
         };
+        Ok(Self {
+            vertical,
+            yaw,
+            pitch,
+            half_span,
+            lo,
+            hi,
+            too_wide,
+        })
+    }
+
+    /// Grow the short side so the frame's aspect is exactly
+    /// `output_width / output_height` (nothing is stretched).
+    fn with_aspect(
+        self,
+        output_width: u32,
+        output_height: u32,
+    ) -> Result<CylindricalOutput, CylindricalFitError> {
+        if output_width == 0 || output_height == 0 {
+            return Err(CylindricalFitError::InvalidInput("output size is zero"));
+        }
+        let Natural {
+            vertical,
+            yaw,
+            pitch,
+            mut half_span,
+            lo,
+            hi,
+            too_wide,
+        } = self;
+        let limit = 85f32.to_radians();
         let mut h_center = 0.5 * (lo + hi);
         let mut h_half = 0.5 * (hi - lo);
         let u_half = vertical.horizontal_to_unit(half_span);
@@ -478,7 +697,7 @@ impl CylindricalOutput {
             h_center = h_center.clamp(-max_h + h_half, max_h - h_half);
         }
 
-        Ok(Self {
+        Ok(CylindricalOutput {
             vertical,
             yaw,
             pitch,
@@ -488,10 +707,136 @@ impl CylindricalOutput {
             natural_aspect,
         })
     }
+}
 
-    /// The view matrix the renderer uses for this frame.
-    pub fn view(&self, camera_position: &[f32; 3], rig_tilt: f32, rig_roll: f32) -> Matrix4<f32> {
-        pitch_matrix(self.pitch) * cylinder_view(camera_position, self.yaw, rig_tilt, rig_roll)
+/// Schema id written into [`PanoramaMetadata::schema`].
+pub const PANORAMA_METADATA_SCHEMA: &str = "reco.panorama/1";
+
+/// How to turn a pixel into a view direction, as written into
+/// [`PanoramaMetadata::pixel_to_direction`]. Mirrors
+/// [`CylindricalOutput::pixel_to_direction`].
+const PIXEL_TO_DIRECTION: &str = "Pixel centre (px, py), 0-based, py down: \
+nx = 2 (px + 0.5) / width - 1, ny = 1 - 2 (py + 0.5) / height; \
+X = x_range[0] + (nx + 1) / 2 (x_range[1] - x_range[0]), \
+Y = y_range[0] + (ny + 1) / 2 (y_range[1] - y_range[0]). \
+Frame direction d (+x right, +y up, -z forward): \
+cylindrical: d = (sin X, Y, -cos X); \
+equirectangular: d = (sin X cos Y, sin Y, -cos X cos Y); \
+transverse_cylindrical: d = (sin X, cos X sin Y, -cos X cos Y); \
+pannini: p = 2 atan(X / 2), d = (sin p, Y (1 + cos p) / 2, -cos p). \
+Level direction = Ry(yaw) Rx(-tilt) normalize(d), with Rx(a) the rotation by a about +x \
+and Ry(a) the rotation by a about +y (right-handed; positive yaw turns left).";
+
+/// What the level frame is, as written into [`PanoramaMetadata::frame`].
+const LEVEL_FRAME: &str = "Level frame: origin at the stitch model's virtual eye; \
++y = true up (the setup's rig tilt/roll applied); -z = the rig's rest forward \
+direction projected onto the horizontal plane; +x = right. Azimuth = atan2(x, -z) \
+(positive = right), elevation = atan2(y, hypot(x, z)).";
+
+/// Sidecar description of a full-panorama video, so players and analysis
+/// tools can map every pixel to a direction from the camera (see
+/// [`CylindricalOutput::metadata`]). Serialises to JSON with
+/// `serde_json`. The geometry is fixed for the whole video.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PanoramaMetadata {
+    /// [`PANORAMA_METADATA_SCHEMA`].
+    pub schema: String,
+    /// Projection; see [`VerticalMapping`] for its serialised names.
+    pub projection: VerticalMapping,
+    /// What the frame was fitted on.
+    pub framing: FitSource,
+    /// Video width in pixels.
+    pub width: u32,
+    /// Video height in pixels.
+    pub height: u32,
+    /// Horizontal value at the left and right pixel edges (radians for
+    /// the level projections, `2 tan(phi / 2)` for pannini).
+    pub x_range: [f32; 2],
+    /// Vertical value at the bottom and top pixel edges, in the
+    /// projection's units (see [`Self::pixel_to_direction`]).
+    pub y_range: [f32; 2],
+    /// Azimuth of the frame centre in the level frame, degrees, positive
+    /// = left (the `yaw` of the formula).
+    pub yaw_deg: f32,
+    /// Downward tilt of the frame axis, degrees (pannini only, else 0).
+    pub tilt_deg: f32,
+    /// Horizontal field of view, degrees.
+    pub horizontal_fov_deg: f32,
+    /// Elevation of the bottom and top edges along the centre column,
+    /// degrees above the level horizon.
+    pub elevation_range_deg: [f32; 2],
+    /// The setup's rig tilt, degrees (already applied in the level frame;
+    /// for reference).
+    pub rig_tilt_deg: f32,
+    /// The setup's rig roll, degrees (as `rig_tilt_deg`).
+    pub rig_roll_deg: f32,
+    /// Margin added around the framed area, degrees.
+    pub margin_deg: f32,
+    /// Definition of the level frame.
+    pub frame: String,
+    /// The pixel -> direction formula, in words.
+    pub pixel_to_direction: String,
+}
+
+impl CylindricalOutput {
+    /// Sidecar metadata for a `width` x `height` video of this frame.
+    /// `opts` is what the frame was fitted with; `rig_tilt` / `rig_roll`
+    /// are the calibration's framing (radians).
+    pub fn metadata(
+        &self,
+        width: u32,
+        height: u32,
+        opts: &FitOptions,
+        rig_tilt: f32,
+        rig_roll: f32,
+    ) -> PanoramaMetadata {
+        let u_half = self.vertical.horizontal_to_unit(self.half_span);
+        let (e_lo, e_hi) = self.elevation_range_deg();
+        PanoramaMetadata {
+            schema: PANORAMA_METADATA_SCHEMA.to_string(),
+            projection: self.vertical,
+            framing: opts.source,
+            width,
+            height,
+            x_range: [-u_half, u_half],
+            y_range: [self.h_center - self.h_half, self.h_center + self.h_half],
+            yaw_deg: self.yaw.to_degrees(),
+            tilt_deg: self.pitch.to_degrees(),
+            horizontal_fov_deg: (2.0 * self.half_span).to_degrees(),
+            elevation_range_deg: [e_lo, e_hi],
+            rig_tilt_deg: rig_tilt.to_degrees(),
+            rig_roll_deg: rig_roll.to_degrees(),
+            margin_deg: opts.margin_deg,
+            frame: LEVEL_FRAME.to_string(),
+            pixel_to_direction: PIXEL_TO_DIRECTION.to_string(),
+        }
+    }
+}
+
+impl PanoramaMetadata {
+    /// Unit direction (level frame, see [`Self::frame`]) of the centre of
+    /// pixel `(px, py)` (0-based, `py` down). The reference
+    /// implementation of [`Self::pixel_to_direction`]; also accepts
+    /// fractional pixels.
+    pub fn pixel_to_direction(&self, px: f32, py: f32) -> Vector3<f32> {
+        let nx = 2.0 * (px + 0.5) / self.width as f32 - 1.0;
+        let ny = 1.0 - 2.0 * (py + 0.5) / self.height as f32;
+        let x = self.x_range[0] + 0.5 * (nx + 1.0) * (self.x_range[1] - self.x_range[0]);
+        let y = self.y_range[0] + 0.5 * (ny + 1.0) * (self.y_range[1] - self.y_range[0]);
+        let d = match self.projection {
+            VerticalMapping::Perspective => Vector3::new(x.sin(), y, -x.cos()),
+            VerticalMapping::Angle => Vector3::new(x.sin() * y.cos(), y.sin(), -x.cos() * y.cos()),
+            VerticalMapping::Transverse => {
+                Vector3::new(x.sin(), x.cos() * y.sin(), -x.cos() * y.cos())
+            }
+            VerticalMapping::Pannini => {
+                let p = 2.0 * (0.5 * x).atan();
+                Vector3::new(p.sin(), y * (1.0 + p.cos()) * 0.5, -p.cos())
+            }
+        };
+        let yaw = Rotation3::from_axis_angle(&Vector3::y_axis(), self.yaw_deg.to_radians());
+        let tilt = Rotation3::from_axis_angle(&Vector3::x_axis(), -self.tilt_deg.to_radians());
+        yaw * tilt * d.normalize()
     }
 }
 
@@ -574,6 +919,7 @@ mod tests {
     fn o(vertical: VerticalMapping, margin_deg: f32, crop_bottom_deg: f32) -> FitOptions {
         FitOptions {
             vertical,
+            source: FitSource::FieldRoi,
             margin_deg,
             crop_bottom_deg,
             tilt_deg: None,
@@ -592,7 +938,11 @@ mod tests {
                 (k * v.x / r, k * v.y / r)
             }
             VerticalMapping::Angle => (theta, v.y.atan2(r)),
-            _ => (theta, v.y / r),
+            VerticalMapping::Transverse => {
+                let rho = (v.y * v.y + v.z * v.z).sqrt();
+                (v.x.atan2(rho), v.y.atan2(-v.z))
+            }
+            VerticalMapping::Perspective => (theta, v.y / r),
         };
         let u = c.uniform();
         (hx / u[0], (h - u[1]) / u[2])
@@ -978,5 +1328,100 @@ mod tests {
         };
         let (angle, pannini) = (bend(VerticalMapping::Angle), bend(PN));
         assert!(pannini < 0.6 * angle, "angle {angle}, pannini {pannini}");
+    }
+
+    #[test]
+    fn metadata_maps_pixels_back_to_the_level_direction_of_every_point() {
+        // The documented pixel -> direction formula must invert what the
+        // renderer (the shader maths in `project`) draws, for every
+        // projection, including yaw and the Pannini tilt.
+        // Transverse cannot show the steep near line (it would run past
+        // its axis), so it gets a field seen from further away.
+        let field = |vertical| {
+            let (near, far) = if vertical == VerticalMapping::Transverse {
+                (level_line(10.0, -1.0, -4.0), level_line(10.0, -1.0, -28.6))
+            } else {
+                steep_field()
+            };
+            // Turn the field 0.3 rad to the right, so the fit has yaw.
+            let rot = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), -0.3);
+            let eye = Point3::from(VirtualCamera::new(&POS).eye);
+            near.into_iter()
+                .chain(far)
+                .map(|p| eye + rot * (p - eye))
+                .collect::<Vec<_>>()
+        };
+        let level = cylinder_view(&POS, 0.0, 0.0, 0.0);
+        for vertical in [
+            VerticalMapping::Perspective,
+            VerticalMapping::Angle,
+            VerticalMapping::Transverse,
+            PN,
+        ] {
+            let off_centre = field(vertical);
+            let opts = o(vertical, 2.0, 0.0);
+            let (w, h) = (3000u32, 1000u32);
+            let c = match CylindricalOutput::fit_to_world_points(
+                &off_centre,
+                &POS,
+                0.0,
+                0.0,
+                opts,
+                w,
+                h,
+            ) {
+                Ok(c) => c,
+                Err(CylindricalFitError::OutputTooWide { max_aspect }) => {
+                    let h = (w as f32 / (0.9 * max_aspect)) as u32;
+                    CylindricalOutput::fit_to_world_points(&off_centre, &POS, 0.0, 0.0, opts, w, h)
+                        .unwrap()
+                }
+                Err(e) => panic!("{vertical:?}: {e}"),
+            };
+            let h = (w as f32 / c.aspect()).round() as u32;
+            let meta = c.metadata(w, h, &opts, 0.0, 0.0);
+            // JSON round trip keeps everything.
+            let json = serde_json::to_string(&meta).unwrap();
+            let back: PanoramaMetadata = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.projection, vertical);
+            for p in &off_centre {
+                let (x, y) = project(&c, p);
+                let px = 0.5 * (x + 1.0) * w as f32 - 0.5;
+                let py = 0.5 * (1.0 - y) * h as f32 - 0.5;
+                let got = back.pixel_to_direction(px, py);
+                let want = level.transform_point(p).coords.normalize();
+                let err = got.angle(&want).to_degrees();
+                assert!(
+                    err < 0.2,
+                    "{vertical:?}: {err} deg off ({got:?} vs {want:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn metadata_json_uses_projection_names() {
+        let c = CylindricalOutput::fit_to_world_points(
+            &[point_at(0.0, -0.5, -0.4), point_at(0.0, 0.5, 0.0)],
+            &POS,
+            0.0,
+            0.0,
+            o(VerticalMapping::Angle, 0.0, 0.0),
+            2,
+            1,
+        )
+        .unwrap();
+        let json = serde_json::to_value(c.metadata(
+            4000,
+            2000,
+            &o(VerticalMapping::Angle, 0.0, 0.0),
+            0.1,
+            0.0,
+        ))
+        .unwrap();
+        assert_eq!(json["schema"], PANORAMA_METADATA_SCHEMA);
+        assert_eq!(json["projection"], "equirectangular");
+        assert_eq!(json["framing"], "field_roi");
+        assert!((json["rig_tilt_deg"].as_f64().unwrap() - 0.1f64.to_degrees()).abs() < 1e-3);
     }
 }

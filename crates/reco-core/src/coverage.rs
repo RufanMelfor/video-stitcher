@@ -289,6 +289,95 @@ pub fn horizon_coverage(cal: &Calibration) -> HorizonCoverage {
     }
 }
 
+/// Sampling step of [`visible_boundary_points`], degrees.
+pub const BOUNDARY_STEP_DEG: f64 = 0.5;
+
+/// Points on the edge of everything the rig shows: for a grid of view
+/// directions from the virtual eye (azimuth -175 to 175 deg around the
+/// rig-level up axis, elevation +-`max_elevation_deg`, every
+/// [`BOUNDARY_STEP_DEG`]), each direction that at least one camera samples
+/// (the same plane hit and KB4 bounds test as `fisheye.wgsl`) next to one
+/// that no camera samples, or on the grid's edge, becomes `eye + dir`
+/// (world space, unit distance).
+///
+/// Used to frame a full-panorama output on the whole camera coverage
+/// instead of the field ROI. The elevation bound keeps the output away
+/// from the poles; directions past it are left out (a rig on a mast can
+/// see past straight down). Empty for a setup with fewer than two lenses
+/// or degenerate planes.
+pub fn visible_boundary_points(
+    cal: &Calibration,
+    max_elevation_deg: f64,
+) -> Vec<nalgebra::Point3<f32>> {
+    let (Some(left_lens), Some(right_lens)) = (cal.lenses.first(), cal.lenses.get(1)) else {
+        return Vec::new();
+    };
+    let aspect = left_lens.width as f32 / left_lens.height.max(1) as f32;
+    let scene = SceneGeometry::new(&cal.topology, &cal.framing, aspect);
+    let plane = |model: Matrix4<f32>, lens| {
+        model.cast::<f64>().try_inverse().map(|inverse| Plane {
+            inverse,
+            aspect: scene.plane_aspect as f64,
+            lens,
+        })
+    };
+    let (Some(left), Some(right)) = (
+        plane(scene.model_matrix_left(), left_lens),
+        plane(scene.model_matrix_right(), right_lens),
+    ) else {
+        return Vec::new();
+    };
+
+    // Rig-level basis: the same up and horizontal forward as the
+    // full-panorama view (`render::cylindrical::cylinder_view` at yaw 0).
+    let cam = VirtualCamera::new(&scene.camera_position);
+    let (up, rest_forward) = rig_frame(&cam, cal.framing.tilt as f32, cal.framing.roll as f32);
+    let up = up.cast::<f64>().normalize();
+    let mut forward = rest_forward.cast::<f64>() - up * rest_forward.cast::<f64>().dot(&up);
+    if forward.norm() < 1e-9 {
+        forward = cam.base_right.cast::<f64>().cross(&up);
+    }
+    let forward = forward.normalize();
+    let right_axis = forward.cross(&up).normalize();
+    let eye = cam.eye.cast::<f64>();
+
+    let n_az = (350.0 / BOUNDARY_STEP_DEG).round() as usize + 1;
+    let n_el = (2.0 * max_elevation_deg / BOUNDARY_STEP_DEG).round() as usize + 1;
+    let dir_at = |i: usize, j: usize| {
+        let az = (-175.0 + i as f64 * BOUNDARY_STEP_DEG).to_radians();
+        let el = (-max_elevation_deg + j as f64 * BOUNDARY_STEP_DEG).to_radians();
+        (forward * az.cos() + right_axis * az.sin()) * el.cos() + up * el.sin()
+    };
+    let sees = |p: &Plane, d: &Vector3<f64>| {
+        p.hit_uv(&eye, d)
+            .is_some_and(|(u, v)| p.samples_image(u, v))
+    };
+    let mut visible = vec![false; n_az * n_el];
+    for j in 0..n_el {
+        for i in 0..n_az {
+            let d = dir_at(i, j);
+            visible[j * n_az + i] = sees(&left, &d) || sees(&right, &d);
+        }
+    }
+    let at = |i: isize, j: isize| {
+        i >= 0
+            && j >= 0
+            && (i as usize) < n_az
+            && (j as usize) < n_el
+            && visible[j as usize * n_az + i as usize]
+    };
+    let mut out = Vec::new();
+    for j in 0..n_el as isize {
+        for i in 0..n_az as isize {
+            if at(i, j) && !(at(i - 1, j) && at(i + 1, j) && at(i, j - 1) && at(i, j + 1)) {
+                let p = eye + dir_at(i as usize, j as usize);
+                out.push(nalgebra::Point3::new(p.x as f32, p.y as f32, p.z as f32));
+            }
+        }
+    }
+    out
+}
+
 /// Camera axes of one plane in the stitch model's world: columns are the
 /// camera's x (image right), y (image down) and z (viewing direction).
 /// The plane is the camera's image plane seen from the eye side: local +x
@@ -462,6 +551,86 @@ mod tests {
             let back = theta_from_theta_d(kb4::theta_d(theta, &d), &d).expect("converges");
             assert!((back - theta).abs() < 1e-9, "theta {theta} -> {back}");
         }
+    }
+
+    #[test]
+    fn visible_boundary_spans_both_cameras_within_the_elevation_bound() {
+        let cal = test_calibration([0.0; 4]);
+        let pts = visible_boundary_points(&cal, 80.0);
+        assert!(pts.len() > 100, "{} points", pts.len());
+        let scene = SceneGeometry::new(&cal.topology, &cal.framing, 1920.0 / 1080.0);
+        let view = crate::render::cylindrical::cylinder_view(&scene.camera_position, 0.0, 0.0, 0.0);
+        let (mut az_lo, mut az_hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for p in &pts {
+            let v = view.transform_point(p);
+            let r = (v.x * v.x + v.z * v.z).sqrt();
+            let el = v.y.atan2(r).to_degrees();
+            assert!(el.abs() <= 80.0 + 1e-3, "elevation {el}");
+            let az = v.x.atan2(-v.z).to_degrees();
+            (az_lo, az_hi) = (az_lo.min(az), az_hi.max(az));
+        }
+        // One lens is 2 * 960 / 900 rad = 122 deg wide; two side by side
+        // show clearly more, and nothing wraps behind the rig.
+        assert!(az_hi - az_lo > 140.0, "span {}", az_hi - az_lo);
+        assert!(az_hi - az_lo < 340.0, "span {}", az_hi - az_lo);
+    }
+
+    #[test]
+    fn full_coverage_frame_contains_every_visible_edge_at_native_size() {
+        use crate::render::cylindrical::{
+            CylindricalOutput, FitOptions, FitSource, VerticalMapping, native_px_per_rad,
+        };
+        let cal = test_calibration([0.0; 4]);
+        let scene = SceneGeometry::new(&cal.topology, &cal.framing, 1920.0 / 1080.0);
+        let opts = FitOptions {
+            vertical: VerticalMapping::Angle,
+            source: FitSource::FullCoverage,
+            margin_deg: 0.0,
+            crop_bottom_deg: 0.0,
+            tilt_deg: None,
+        };
+        // Decoded at twice the calibration width: twice the pixels/rad.
+        let ppr = native_px_per_rad(&cal, 3840).unwrap();
+        assert!((ppr - 1800.0).abs() < 1e-3, "{ppr}");
+        let (c, w, h) = CylindricalOutput::fit_native(&cal, &scene, opts, ppr, None).unwrap();
+        assert!(w % 2 == 0 && h % 2 == 0);
+        // Even rounding of both sides moves the width by a pixel or two.
+        let native_w = 2.0 * c.half_span * ppr;
+        assert!(
+            (native_w / w as f32 - 1.0).abs() < 1e-3,
+            "{w} vs {native_w}"
+        );
+        assert!((c.aspect() - w as f32 / h as f32).abs() < 1e-3);
+        let view = c.view(&scene.camera_position, 0.0, 0.0);
+        for p in visible_boundary_points(&cal, 80.0) {
+            let v = view.transform_point(&p);
+            let r = (v.x * v.x + v.z * v.z).sqrt();
+            let x = v.x.atan2(-v.z) / c.half_span;
+            let y = (v.y.atan2(r) - c.h_center) / c.h_half;
+            assert!(
+                x.abs() <= 1.0 + 1e-3 && y.abs() <= 1.0 + 1e-3,
+                "outside {x} {y}"
+            );
+        }
+        // A width cap scales both sides down proportionally.
+        let (_, w2, h2) =
+            CylindricalOutput::fit_native(&cal, &scene, opts, ppr, Some(w / 2)).unwrap();
+        assert_eq!(w2, w / 2 + (w / 2) % 2);
+        assert!((h2 as f32 - h as f32 / 2.0).abs() <= 2.0, "{h2} vs {h}");
+        // No field ROI is needed for full coverage, but is for FieldRoi.
+        assert!(matches!(
+            CylindricalOutput::fit(
+                &cal,
+                &scene,
+                FitOptions {
+                    source: FitSource::FieldRoi,
+                    ..opts
+                },
+                w,
+                h
+            ),
+            Err(crate::render::cylindrical::CylindricalFitError::NoFieldRoi)
+        ));
     }
 
     #[test]

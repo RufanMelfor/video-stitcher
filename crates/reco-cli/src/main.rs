@@ -331,6 +331,21 @@ enum Commands {
         #[arg(long, value_name = "DEG", requires = "full_panorama")]
         full_panorama_tilt: Option<f32>,
 
+        /// What --full-panorama frames. "field": the setup's field ROI
+        /// plus the margin (needs a field ROI). "coverage": everything
+        /// either camera sees, up to 80 degrees above/below the horizon,
+        /// with curved black borders where no camera sees; for analysis
+        /// masters (pass --full-panorama 0 for no margin).
+        #[arg(long, value_parser = ["field", "coverage"], default_value = "field", requires = "full_panorama")]
+        full_panorama_framing: String,
+
+        /// Size the --full-panorama output from the framed area at the
+        /// source's pixels per degree (at the lens centre) instead of
+        /// --width/--height, which are then ignored. An optional value
+        /// caps the width; the height scales with it.
+        #[arg(long, value_name = "MAX_WIDTH", num_args = 0..=1, default_missing_value = "0", requires = "full_panorama")]
+        full_panorama_native: Option<u32>,
+
         /// Manual nudge of the seam position, in plane-local UV units
         /// (same space as `--blend`). `0.0` (default) = seam sits exactly
         /// where the setup's geometry puts it. Positive/negative
@@ -1391,6 +1406,8 @@ fn main() -> anyhow::Result<()> {
             full_panorama_vertical,
             full_panorama_crop_bottom,
             full_panorama_tilt,
+            full_panorama_framing,
+            full_panorama_native,
             seam_offset,
             no_color_match,
             color_gamma_left,
@@ -1451,6 +1468,8 @@ fn main() -> anyhow::Result<()> {
                 full_panorama_vertical: &full_panorama_vertical,
                 full_panorama_crop_bottom,
                 full_panorama_tilt,
+                full_panorama_framing: &full_panorama_framing,
+                full_panorama_native,
                 seam_offset,
                 no_color_match,
                 color_gamma_left,

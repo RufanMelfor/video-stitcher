@@ -537,9 +537,9 @@ impl StitchCore {
         self.executor.set_overlap_view(view);
     }
 
-    /// Fit a cylindrical full-panorama frame around the calibration's
-    /// field ROI for this core's output size, with `margin_deg` degrees
-    /// of extra view on every side. Apply it with
+    /// Fit a full-panorama frame for this core's output size around what
+    /// `opts.source` selects (field ROI or whole camera coverage), with
+    /// `opts.margin_deg` of extra view on every side. Apply it with
     /// [`Self::set_cylindrical_output`].
     pub fn fit_full_panorama(
         &self,
@@ -549,7 +549,7 @@ impl StitchCore {
         crate::render::cylindrical::CylindricalFitError,
     > {
         let (w, h) = self.output_dims();
-        crate::render::cylindrical::CylindricalOutput::fit_to_field_roi(
+        crate::render::cylindrical::CylindricalOutput::fit(
             self.calibration(),
             self.executor.scene(),
             opts,
