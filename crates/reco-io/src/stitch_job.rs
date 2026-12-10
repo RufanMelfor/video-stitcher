@@ -997,43 +997,27 @@ impl StitchJob {
         let info = source.info();
         let (mut out_w, mut out_h) = self.resolution.unwrap_or((1920, 1080));
         // Full panorama: fit before the session exists, because a native
-        // size decides the output dimensions. Same scene geometry as the
-        // render pipeline builds (`StitchPipeline::new`).
+        // size decides the output dimensions.
         let full_panorama = match self.full_panorama {
             Some(opts) => {
                 use reco_core::render::cylindrical::{CylindricalOutput, native_px_per_rad};
-                let err = |e: reco_core::render::cylindrical::CylindricalFitError| {
-                    StitchError::Other(format!("full panorama: {e}"))
-                };
-                let aspect = cal.lenses[0].width as f32 / cal.lenses[0].height.max(1) as f32;
-                let scene = reco_core::render::scene::SceneGeometry::new(
-                    &cal.topology,
-                    &cal.framing,
-                    aspect,
-                );
-                let frame = match self.full_panorama_native {
-                    Some(max_width) => {
-                        let ppr = native_px_per_rad(&cal, info.width).ok_or_else(|| {
-                            StitchError::Other(
-                                "full panorama: the setup needs two lenses for a native size"
-                                    .to_string(),
-                            )
-                        })?;
-                        let (frame, w, h) =
-                            CylindricalOutput::fit_native(&cal, &scene, opts, ppr, max_width)
-                                .map_err(err)?;
-                        log::info!(
-                            "Full panorama native size: {w}x{h} ({:.1} px/deg at the lens centre{})",
-                            ppr * std::f32::consts::PI / 180.0,
-                            max_width.map_or(String::new(), |m| format!(", capped at {m} wide")),
-                        );
-                        (out_w, out_h) = (w, h);
-                        frame
-                    }
-                    None => {
-                        CylindricalOutput::fit(&cal, &scene, opts, out_w, out_h).map_err(err)?
-                    }
-                };
+                let (frame, w, h) = CylindricalOutput::fit_for_calibration(
+                    &cal,
+                    opts,
+                    info.width,
+                    self.full_panorama_native,
+                    (out_w, out_h),
+                )
+                .map_err(|e| StitchError::Other(format!("full panorama: {e}")))?;
+                if let Some(max_width) = self.full_panorama_native {
+                    log::info!(
+                        "Full panorama native size: {w}x{h} ({:.1} px/deg at the lens centre{})",
+                        native_px_per_rad(&cal, info.width).unwrap_or(0.0) * std::f32::consts::PI
+                            / 180.0,
+                        max_width.map_or(String::new(), |m| format!(", capped at {m} wide")),
+                    );
+                }
+                (out_w, out_h) = (w, h);
                 Some((
                     opts,
                     frame,

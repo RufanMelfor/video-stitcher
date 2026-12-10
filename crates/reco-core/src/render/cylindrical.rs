@@ -342,6 +342,37 @@ impl CylindricalOutput {
         Ok((natural.with_aspect(w, h)?, w, h))
     }
 
+    /// [`Self::fit`] or [`Self::fit_native`] straight from a calibration:
+    /// builds the scene geometry the render pipeline uses
+    /// ([`scene_for`]) and, for `native = Some(max_width)`, the native
+    /// pixels per radian for a decoded `input_width`
+    /// ([`native_px_per_rad`]). `native = None` fits `size` instead.
+    /// Returns the frame and the output `(width, height)`.
+    pub fn fit_for_calibration(
+        calibration: &Calibration,
+        opts: FitOptions,
+        input_width: u32,
+        native: Option<Option<u32>>,
+        size: (u32, u32),
+    ) -> Result<(Self, u32, u32), CylindricalFitError> {
+        let scene = scene_for(calibration).ok_or(CylindricalFitError::InvalidInput(
+            "the setup needs two lenses",
+        ))?;
+        match native {
+            Some(max_width) => {
+                let ppr = native_px_per_rad(calibration, input_width).ok_or(
+                    CylindricalFitError::InvalidInput("the setup needs two lenses"),
+                )?;
+                Self::fit_native(calibration, &scene, opts, ppr, max_width)
+            }
+            None => Ok((
+                Self::fit(calibration, &scene, opts, size.0, size.1)?,
+                size.0,
+                size.1,
+            )),
+        }
+    }
+
     /// Fit a frame around the calibration's field ROI: [`Self::fit`] with
     /// `opts.source` forced to [`FitSource::FieldRoi`].
     pub fn fit_to_field_roi(
@@ -400,6 +431,19 @@ pub fn native_px_per_rad(calibration: &Calibration, input_width: u32) -> Option<
         .filter(|l| l.width > 0 && l.fx > 0.0)
         .map(|l| (l.fx * input_width as f64 / l.width as f64) as f32)
         .reduce(f32::max)
+}
+
+/// The scene geometry the render pipeline builds for `calibration`
+/// (`StitchPipeline::new`: plane aspect from the left lens). `None`
+/// without two lenses.
+pub fn scene_for(calibration: &Calibration) -> Option<SceneGeometry> {
+    let lens = calibration.lenses.get(0..2)?.first()?;
+    let aspect = lens.width as f32 / lens.height.max(1) as f32;
+    Some(SceneGeometry::new(
+        &calibration.topology,
+        &calibration.framing,
+        aspect,
+    ))
 }
 
 /// World points to frame for `source`.
