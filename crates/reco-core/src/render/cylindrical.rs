@@ -301,9 +301,11 @@ impl CylindricalOutput {
     /// Fit at the framed area's own aspect and pick the output size that
     /// keeps `px_per_rad` pixels per radian at the frame centre (see
     /// [`native_px_per_rad`]), so the output has roughly the source's
-    /// detail where the lenses are sharpest. Both sides are even (video
-    /// encoders need that). With `max_width`, a wider native size is
-    /// scaled down proportionally. Returns the frame and `(width, height)`.
+    /// detail where the lenses are sharpest. The width is a multiple of 4
+    /// and the height even (the NV12 output converter needs that). With
+    /// `max_width`, a wider native size is scaled down proportionally and
+    /// the width rounded down to a multiple of 4 that does not exceed it.
+    /// Returns the frame and `(width, height)`.
     pub fn fit_native(
         calibration: &Calibration,
         scene: &SceneGeometry,
@@ -337,8 +339,14 @@ impl CylindricalOutput {
             h *= m as f32 / w;
             w = m as f32;
         }
-        let even = |x: f32| ((x / 2.0).round() as u32).max(1) * 2;
-        let (w, h) = (even(w), even(h));
+        let multiple = |x: f32, n: u32| ((x / n as f32).round() as u32).max(1) * n;
+        let mut w = multiple(w, 4);
+        if let Some(m) = max_width
+            && w > m
+        {
+            w = (m / 4).max(1) * 4;
+        }
+        let h = multiple(h, 2);
         Ok((natural.with_aspect(w, h)?, w, h))
     }
 
