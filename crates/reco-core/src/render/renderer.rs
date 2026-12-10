@@ -716,7 +716,12 @@ fn grid_vertices(aspect: f32) -> Vec<Vertex> {
     let mut out = Vec::with_capacity(n * n * 6);
     for j in 0..n {
         for i in 0..n {
-            let (a, b, c, d) = (vert(i, j + 1), vert(i + 1, j + 1), vert(i + 1, j), vert(i, j));
+            let (a, b, c, d) = (
+                vert(i, j + 1),
+                vert(i + 1, j + 1),
+                vert(i + 1, j),
+                vert(i, j),
+            );
             out.extend_from_slice(&[a, b, c, a, c, d]);
         }
     }
@@ -2620,7 +2625,8 @@ mod tests {
         // Every quad corner is a grid vertex with the same UV.
         for q in &quad {
             assert!(
-                grid.iter().any(|g| g.position == q.position && g.uv == q.uv),
+                grid.iter()
+                    .any(|g| g.position == q.position && g.uv == q.uv),
                 "corner {:?} missing",
                 q
             );

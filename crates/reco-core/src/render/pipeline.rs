@@ -953,7 +953,10 @@ impl StitchPipeline {
     /// Render a fixed cylindrical full-panorama frame instead of the
     /// perspective viewport. See
     /// [`super::renderer::Renderer::set_cylindrical_output`].
-    pub fn set_cylindrical_output(&mut self, output: Option<super::cylindrical::CylindricalOutput>) {
+    pub fn set_cylindrical_output(
+        &mut self,
+        output: Option<super::cylindrical::CylindricalOutput>,
+    ) {
         self.renderer.set_cylindrical_output(output);
     }
 

@@ -54,7 +54,7 @@ pub enum VerticalMapping {
 
 impl VerticalMapping {
     /// Elevation (radians) to the vertical unit the frame is stored in.
-    fn from_elevation(self, e: f32) -> f32 {
+    fn elevation_to_unit(self, e: f32) -> f32 {
         match self {
             VerticalMapping::Perspective => e.tan(),
             VerticalMapping::Angle | VerticalMapping::Transverse => e,
@@ -211,7 +211,10 @@ impl CylindricalOutput {
         }
         let dense = roi.densified(&calibration.lenses[0], &calibration.lenses[1]);
         let mut points = Vec::with_capacity(dense.left.len() + dense.right.len());
-        for (camera, poly) in [(CameraId::Left, &dense.left), (CameraId::Right, &dense.right)] {
+        for (camera, poly) in [
+            (CameraId::Left, &dense.left),
+            (CameraId::Right, &dense.right),
+        ] {
             if poly.len() < 3 {
                 continue;
             }
@@ -282,7 +285,8 @@ impl CylindricalOutput {
         let tv = vertical.is_transverse();
         let mut yaw = 0.0f32;
         for _ in 0..if tv { 6 } else { 2 } {
-            let (t_min, t_max, _, _) = ranges(points, camera_position, yaw, rig_tilt, rig_roll, tv)?;
+            let (t_min, t_max, _, _) =
+                ranges(points, camera_position, yaw, rig_tilt, rig_roll, tv)?;
             let mid = 0.5 * (t_min + t_max);
             if mid.abs() < 1e-5 {
                 break;
@@ -316,8 +320,8 @@ impl CylindricalOutput {
             return Err(too_wide);
         }
         let (lo, hi) = (
-            vertical.from_elevation(e_min),
-            vertical.from_elevation(e_max),
+            vertical.elevation_to_unit(e_min),
+            vertical.elevation_to_unit(e_max),
         );
         let mut h_center = 0.5 * (lo + hi);
         let mut h_half = 0.5 * (hi - lo);
@@ -336,7 +340,7 @@ impl CylindricalOutput {
             h_half = half_span / target;
         }
         // Keep the vertical range below the cylinder's poles after growth.
-        let max_h = vertical.from_elevation(limit);
+        let max_h = vertical.elevation_to_unit(limit);
         if h_center + h_half > max_h || h_center - h_half < -max_h {
             h_center = h_center.clamp(-max_h + h_half, max_h - h_half);
             if h_half >= max_h {
@@ -443,7 +447,11 @@ mod tests {
     fn point_at(yaw: f32, theta: f32, elev: f32) -> Point3<f32> {
         let view = cylinder_view(&POS, yaw, 0.0, 0.0);
         let inv = view.try_inverse().unwrap();
-        let dir = Point3::new(theta.sin() * elev.cos(), elev.sin(), -theta.cos() * elev.cos());
+        let dir = Point3::new(
+            theta.sin() * elev.cos(),
+            elev.sin(),
+            -theta.cos() * elev.cos(),
+        );
         inv.transform_point(&dir)
     }
 
@@ -454,21 +462,45 @@ mod tests {
             point_at(0.0, 1.0, -0.3),
             point_at(0.0, 0.0, 0.05),
         ];
-        let c = CylindricalOutput::fit_to_world_points(&pts, &POS, 0.0, 0.0, o(P, 0.0, 0.0), 4000, 1000)
-            .unwrap();
+        let c = CylindricalOutput::fit_to_world_points(
+            &pts,
+            &POS,
+            0.0,
+            0.0,
+            o(P, 0.0, 0.0),
+            4000,
+            1000,
+        )
+        .unwrap();
         assert!(c.yaw.abs() < 1e-3, "yaw {}", c.yaw);
         // Horizontal span 2 rad is the binding side at 4:1? h range is
         // tan(-0.3)..tan(0.05) = 0.359 wide -> natural 2/0.359 = 5.6 > 4,
         // so the vertical range grows instead.
-        assert!((c.half_span - 1.0).abs() < 1e-3, "half_span {}", c.half_span);
+        assert!(
+            (c.half_span - 1.0).abs() < 1e-3,
+            "half_span {}",
+            c.half_span
+        );
         assert!((c.aspect() - 4.0).abs() < 1e-3, "aspect {}", c.aspect());
     }
 
     #[test]
     fn off_centre_points_get_centred_yaw() {
-        let pts = [point_at(0.0, 0.2, -0.2), point_at(0.0, 1.2, -0.2), point_at(0.0, 0.7, 0.0)];
-        let c = CylindricalOutput::fit_to_world_points(&pts, &POS, 0.0, 0.0, o(P, 0.0, 0.0), 1000, 1000)
-            .unwrap();
+        let pts = [
+            point_at(0.0, 0.2, -0.2),
+            point_at(0.0, 1.2, -0.2),
+            point_at(0.0, 0.7, 0.0),
+        ];
+        let c = CylindricalOutput::fit_to_world_points(
+            &pts,
+            &POS,
+            0.0,
+            0.0,
+            o(P, 0.0, 0.0),
+            1000,
+            1000,
+        )
+        .unwrap();
         let (t_min, t_max, _, _) = ranges(&pts, &POS, c.yaw, 0.0, 0.0, false).unwrap();
         assert!((t_min + t_max).abs() < 1e-3, "not centred: {t_min} {t_max}");
         assert!((t_max - t_min - 1.0).abs() < 1e-3);
@@ -481,8 +513,16 @@ mod tests {
             point_at(0.0, 1.1, -0.1),
             point_at(0.0, 0.3, 0.1),
         ];
-        let c = CylindricalOutput::fit_to_world_points(&pts, &POS, 0.0, 0.0, o(P, 3.0, 0.0), 2560, 1440)
-            .unwrap();
+        let c = CylindricalOutput::fit_to_world_points(
+            &pts,
+            &POS,
+            0.0,
+            0.0,
+            o(P, 3.0, 0.0),
+            2560,
+            1440,
+        )
+        .unwrap();
         assert!((c.aspect() - 2560.0 / 1440.0).abs() < 1e-3);
         let view = c.view(&POS, 0.0, 0.0);
         for p in &pts {
@@ -501,7 +541,10 @@ mod tests {
             let (up, _) = rig_frame(&cam, tilt, roll);
             let view = cylinder_view(&POS, 0.4, tilt, roll);
             let up_view = view.transform_vector(&up.normalize());
-            assert!((up_view - nalgebra::Vector3::y()).norm() < 1e-5, "{up_view:?}");
+            assert!(
+                (up_view - nalgebra::Vector3::y()).norm() < 1e-5,
+                "{up_view:?}"
+            );
         }
     }
 
@@ -516,15 +559,31 @@ mod tests {
             point_at(0.0, 1.48, -0.035),
             point_at(0.0, 0.0, -0.977),
         ];
-        match CylindricalOutput::fit_to_world_points(&pts, &POS, 0.0, 0.0, o(P, 0.0, 0.0), 5120, 1440) {
+        match CylindricalOutput::fit_to_world_points(
+            &pts,
+            &POS,
+            0.0,
+            0.0,
+            o(P, 0.0, 0.0),
+            5120,
+            1440,
+        ) {
             Err(CylindricalFitError::OutputTooWide { max_aspect }) => {
                 assert!(max_aspect > 2.0 && max_aspect < 3.56, "{max_aspect}")
             }
             other => panic!("expected OutputTooWide, got {other:?}"),
         }
         let a = VerticalMapping::Angle;
-        let c = CylindricalOutput::fit_to_world_points(&pts, &POS, 0.0, 0.0, o(a, 0.0, 0.0), 5120, 1600)
-            .unwrap();
+        let c = CylindricalOutput::fit_to_world_points(
+            &pts,
+            &POS,
+            0.0,
+            0.0,
+            o(a, 0.0, 0.0),
+            5120,
+            1600,
+        )
+        .unwrap();
         assert_eq!(c.uniform()[3], 1.0);
         let view = c.view(&POS, 0.0, 0.0);
         for p in &pts {
@@ -532,7 +591,10 @@ mod tests {
             let r = (v.x * v.x + v.z * v.z).sqrt();
             let x = v.x.atan2(-v.z) / c.half_span;
             let y = (v.y.atan2(r) - c.h_center) / c.h_half;
-            assert!(x.abs() <= 1.0 + 1e-4 && y.abs() <= 1.0 + 1e-4, "outside: {x} {y}");
+            assert!(
+                x.abs() <= 1.0 + 1e-4 && y.abs() <= 1.0 + 1e-4,
+                "outside: {x} {y}"
+            );
         }
     }
 
@@ -544,15 +606,21 @@ mod tests {
             point_at(0.0, 0.0, -0.05),
         ];
         let a = VerticalMapping::Angle;
-        let full = CylindricalOutput::fit_to_world_points(&pts, &POS, 0.0, 0.0, o(a, 0.0, 0.0), 3, 1)
-            .unwrap();
-        let cut = CylindricalOutput::fit_to_world_points(&pts, &POS, 0.0, 0.0, o(a, 0.0, 20.0), 3, 1)
-            .unwrap();
+        let full =
+            CylindricalOutput::fit_to_world_points(&pts, &POS, 0.0, 0.0, o(a, 0.0, 0.0), 3, 1)
+                .unwrap();
+        let cut =
+            CylindricalOutput::fit_to_world_points(&pts, &POS, 0.0, 0.0, o(a, 0.0, 20.0), 3, 1)
+                .unwrap();
         // The 3:1 target grows the vertical range about its centre, so
         // compare the natural aspects (before growth) with the numbers
         // worked out by hand: 2 rad wide, 0.75 rad tall, minus the crop.
         assert!(cut.natural_aspect > full.natural_aspect);
-        assert!((full.natural_aspect - 2.0 / 0.75).abs() < 0.02, "{}", full.natural_aspect);
+        assert!(
+            (full.natural_aspect - 2.0 / 0.75).abs() < 0.02,
+            "{}",
+            full.natural_aspect
+        );
         assert!(
             (cut.natural_aspect - 2.0 / (0.75 - 20f32.to_radians())).abs() < 0.03,
             "{}",
