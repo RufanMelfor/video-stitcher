@@ -248,6 +248,8 @@ so their defaults only apply until you pick one.
 | Setting | Range | Default | What it does |
 |---|---|---|---|
 | Output file |  |  | Destination for the stitched export. Type a path directly or browse - whatever's here when you click Start Export is used verbatim. |
+| View |  |  | What the export shows. Camera view: a normal 16:9 view, optionally steered by AI tracking. Full field (watch): one fixed wide frame of the whole pitch, tilted down at the field so the lines stay natural - for watching and coaching. Analysis master: everything both cameras see at source detail (equirectangular), plus a .panorama.json file that tells analysis tools how every pixel maps to a direction. The panorama views have no AI tracking. |
+| Panorama width |  |  | Panorama width. Native keeps the source's detail at the centre of the lenses (the height follows from the framed area, nothing is stretched). A maximum scales the whole frame down when native is wider - smaller files and faster exports, less detail. |
 | Resolution |  |  | Output resolution for the stitched video. Independent of the source cameras' resolution. |
 | Codec |  |  | Video codec for the export. Falls back automatically (hardware -> software) if a specific encoder can't be opened on this machine - check the Debug log for which one was actually used. |
 | Quality |  |  | Encoder quality preset - trades encode speed and file size for visual quality. The numbers are the target and peak bitrate the hardware (NVENC) encoder uses for the chosen codec and resolution; the software fallback encoders are quality-based (CRF) and have no fixed bitrate. |
@@ -265,7 +267,7 @@ so their defaults only apply until you pick one.
 
 | Setting | Range | Default | What it does |
 |---|---|---|---|
-| Enable |  | off | Turns on AI camera tracking (ball/player detection) for this export. Needs a YOLO ONNX model below. |
+| Enable |  | off | Turns on AI camera tracking (ball/player detection) for this export. Needs a YOLO ONNX model below. Not available for the panorama views (a fixed frame has nothing to steer). |
 | Tracking mode |  |  | Field: follows the player cluster + ball together (falls back to ball-only if the model has no player class). Ball: follows only the ball. Sweep: a fixed left-right pan with no AI at all - a baseline/debug mode. |
 | Detect every N frames |  |  | Runs AI detection every Nth frame; frames in between reuse the last detection. Higher = cheaper but staler positions during fast action. |
 | Ball anchor range | 0.1 to 0.8 | 0.20 | Before the panner ever sees a ball position, the ball tracker itself requires a raw detection to be within this distance of at least one tracked player - farther detections are dropped as likely false positives (crowd, background). This runs ahead of Ball reach below, so a genuine isolated ball (e.g. a breakaway) can be silently discarded here even with Ball reach raised. Widen it if the panner never even coasts onto a real, far-from-the-pack ball. |
