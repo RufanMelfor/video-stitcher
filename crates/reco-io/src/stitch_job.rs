@@ -1058,9 +1058,11 @@ impl StitchJob {
                 .map_err(|e| StitchError::Other(format!("full panorama: {e}")))?;
             let (e_lo, e_hi) = frame.elevation_range_deg();
             tracing::info!(
-                "Full panorama: cylindrical frame {:.1} deg wide, elevation {e_lo:.1} to {e_hi:.1} deg, yaw {:.1} deg; the ROI alone needs a {:.2}:1 output, this output is {:.2}:1 ({opts:?})",
+                "Full panorama: {:?} frame {:.1} deg wide, elevation {e_lo:.1} to {e_hi:.1} deg (centre column), yaw {:.1} deg, tilt {:.1} deg down; the ROI alone needs a {:.2}:1 output, this output is {:.2}:1 ({opts:?})",
+                frame.vertical,
                 (2.0 * frame.half_span).to_degrees(),
                 frame.yaw.to_degrees(),
+                frame.pitch.to_degrees(),
                 frame.natural_aspect,
                 frame.aspect(),
             );

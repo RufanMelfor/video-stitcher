@@ -41,10 +41,12 @@ pub struct StitchArgs<'a> {
     /// `--full-panorama` margin in degrees. See
     /// `reco_io::stitch_job::StitchJob::full_panorama`.
     pub full_panorama: Option<f32>,
-    /// `--full-panorama-vertical` (validated by clap): "perspective" or "angle".
+    /// `--full-panorama-vertical` (validated by clap): "perspective", "angle", "transverse" or "pannini".
     pub full_panorama_vertical: &'a str,
     /// `--full-panorama-crop-bottom` in degrees.
     pub full_panorama_crop_bottom: f32,
+    /// `--full-panorama-tilt` in degrees (pannini only).
+    pub full_panorama_tilt: Option<f32>,
     /// Manual seam nudge. See `reco_core::calibration::Topology::seam_offset`.
     pub seam_offset: f32,
     /// Disable auto exposure/color matching at the seam. See
@@ -336,12 +338,14 @@ pub fn run_stitch(args: StitchArgs<'_>, interrupted: &Arc<AtomicBool>) -> anyhow
         let vertical = match args.full_panorama_vertical {
             "angle" => VerticalMapping::Angle,
             "transverse" => VerticalMapping::Transverse,
+            "pannini" => VerticalMapping::Pannini,
             _ => VerticalMapping::Perspective,
         };
         job = job.full_panorama(reco_core::render::cylindrical::FitOptions {
             vertical,
             margin_deg: margin,
             crop_bottom_deg: args.full_panorama_crop_bottom,
+            tilt_deg: args.full_panorama_tilt,
         });
     }
     if let Some(t) = args.start_time {

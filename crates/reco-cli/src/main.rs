@@ -311,8 +311,10 @@ enum Commands {
         /// the near field is not magnified and the frame is wider.
         /// "transverse": the cylinder axis runs along the touchline, so
         /// lines parallel to it stay straight (no U-shape, nothing cut
-        /// off); goal posts lean away from the centre.
-        #[arg(long, value_parser = ["perspective", "angle", "transverse"], default_value = "perspective", requires = "full_panorama")]
+        /// off); goal posts lean away from the centre. "pannini": Pannini
+        /// projection tilted down at the field (see --full-panorama-tilt);
+        /// the near touchline bends much less than with "angle".
+        #[arg(long, value_parser = ["perspective", "angle", "transverse", "pannini"], default_value = "perspective", requires = "full_panorama")]
         full_panorama_vertical: String,
 
         /// Degrees cut off the bottom of the --full-panorama frame (0 to
@@ -322,6 +324,12 @@ enum Commands {
         /// adds view on the short side.
         #[arg(long, default_value_t = 0.0, requires = "full_panorama")]
         full_panorama_crop_bottom: f32,
+
+        /// Downward tilt of the "pannini" --full-panorama-vertical frame,
+        /// degrees below the level horizon (-10 to 80). Omit to aim at the
+        /// middle of the field ROI (the log prints the tilt used).
+        #[arg(long, value_name = "DEG", requires = "full_panorama")]
+        full_panorama_tilt: Option<f32>,
 
         /// Manual nudge of the seam position, in plane-local UV units
         /// (same space as `--blend`). `0.0` (default) = seam sits exactly
@@ -1382,6 +1390,7 @@ fn main() -> anyhow::Result<()> {
             full_panorama,
             full_panorama_vertical,
             full_panorama_crop_bottom,
+            full_panorama_tilt,
             seam_offset,
             no_color_match,
             color_gamma_left,
@@ -1441,6 +1450,7 @@ fn main() -> anyhow::Result<()> {
                 full_panorama,
                 full_panorama_vertical: &full_panorama_vertical,
                 full_panorama_crop_bottom,
+                full_panorama_tilt,
                 seam_offset,
                 no_color_match,
                 color_gamma_left,
