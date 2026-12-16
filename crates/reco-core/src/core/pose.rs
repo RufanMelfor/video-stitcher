@@ -13,6 +13,32 @@ use crate::geometry::ViewportPosition;
 use crate::projection;
 use crate::render::planes::YuvPlanes;
 
+/// Tolerance (degrees) below which a requested FOV counts as "not capped":
+/// the cap is an f32 minimum, so tiny differences are rounding, not a cap.
+const FOV_CAP_EPSILON_DEG: f32 = 0.05;
+
+/// The one-time warning text for a requested vertical FOV that the
+/// coverage limit has cut down, or `None` when nothing was capped.
+///
+/// The coverage limit (`CoverageBoundary::max_fov_degrees`) is applied
+/// silently by `StitchCore::safe_clamp`; without this notice a profile
+/// or trajectory asking for e.g. 90 degrees just renders at ~84 with no
+/// hint why.
+pub(crate) fn fov_cap_notice(requested_deg: f32, presented_deg: f32) -> Option<String> {
+    if !requested_deg.is_finite() || !presented_deg.is_finite() {
+        return None;
+    }
+    if requested_deg > presented_deg + FOV_CAP_EPSILON_DEG {
+        Some(format!(
+            "Requested vertical FOV {requested_deg:.1} deg is wider than this rig's \
+             coverage allows; capping to {presented_deg:.1} deg so the view does not \
+             show black borders. Logged once; later frames are capped silently."
+        ))
+    } else {
+        None
+    }
+}
+
 /// What one [`StitchCore::dispatch_pose`] tick produced - the numbers
 /// the session's telemetry records plus the panner's raw decision.
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))] // session (gpu-gated) reads these
@@ -195,7 +221,18 @@ impl super::StitchCore {
     /// `PosePresented` trace and the FOV write-back.
     #[cfg_attr(not(feature = "gpu"), allow(dead_code))] // session (gpu-gated) drives this
     pub(crate) fn presented_clamped_pose(&mut self, index: u64) -> ViewportPosition {
+        let requested_fov = self
+            .previous_panner_pose
+            .fov_degrees
+            .unwrap_or_else(|| self.executor.fov());
         let pos = self.safe_clamp(self.previous_panner_pose);
+        if !self.fov_cap_warned
+            && let Some(cap) = pos.fov_degrees
+            && let Some(msg) = fov_cap_notice(requested_fov, cap)
+        {
+            log::warn!("{msg}");
+            self.fov_cap_warned = true;
+        }
         if let Some(sink) = self.event_sink.as_deref_mut() {
             sink.emit(
                 crate::detect::pipeline_event::PipelineEvent::PosePresented {
@@ -356,5 +393,33 @@ impl super::StitchCore {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fov_cap_notice;
+
+    #[test]
+    fn no_notice_when_fov_is_not_capped() {
+        assert!(fov_cap_notice(50.0, 50.0).is_none());
+        // f32 rounding inside the tolerance is not a cap.
+        assert!(fov_cap_notice(50.02, 50.0).is_none());
+        // A narrower presented FOV is never a "requested too wide" case
+        // the other way round.
+        assert!(fov_cap_notice(40.0, 50.0).is_none());
+    }
+
+    #[test]
+    fn notice_names_both_values_when_capped() {
+        let msg = fov_cap_notice(90.0, 84.2).expect("90 -> 84.2 is a cap");
+        assert!(msg.contains("90.0"), "{msg}");
+        assert!(msg.contains("84.2"), "{msg}");
+    }
+
+    #[test]
+    fn no_notice_for_non_finite_values() {
+        assert!(fov_cap_notice(f32::NAN, 50.0).is_none());
+        assert!(fov_cap_notice(60.0, f32::INFINITY).is_none());
     }
 }

@@ -121,6 +121,11 @@ pub struct StitchCore {
     /// [`PanContext`](crate::detect::panner::PanContext) so panners can
     /// compute first-order motion deltas statelessly.
     pub(crate) previous_panner_pose: ViewportPosition,
+    /// Whether the "requested FOV was capped by the coverage limit"
+    /// warning has been logged already (once per engine, so a
+    /// trajectory or panner that asks for a too-wide FOV on every frame
+    /// does not flood the log). See `fov_cap_notice`.
+    pub(crate) fov_cap_warned: bool,
 
     /// Structured observability sink for the detect -> track -> pan
     /// chain (see [`crate::detect::pipeline_event`]). Owned by the
@@ -242,6 +247,7 @@ impl StitchCore {
             player_tracker: None,
             panner: None,
             previous_panner_pose: ViewportPosition::default(),
+            fov_cap_warned: false,
             event_sink: None,
             detector: None,
             detection_interval: 1,
