@@ -104,12 +104,17 @@ impl PanoramaExtent {
     }
 }
 
-/// Angular offsets of viewport boundary points from center.
+/// Interior sampling grid resolution per plane (`(N+1)^2` points).
 ///
+/// 20 left some pitch slices (0.25 deg wide) with only a few samples on
+/// steeply tilted 4:3 rigs, corrupting their yaw range; see the
+/// `sparse_slices` regression test in `tests/coverage_sparse_slices.rs`.
+const INTERIOR_GRID_STEPS: u32 = 200;
+
 impl CoverageBoundary {
     /// Build the coverage boundary from calibration data.
     ///
-    /// Densely samples both planes' edge loops and a sparse interior grid,
+    /// Densely samples both planes' edge loops and a dense interior grid,
     /// projecting into (yaw, pitch) space and grouping into pitch slices.
     pub fn from_calibration(calibration: &Calibration, scene: &SceneGeometry) -> Self {
         let n_slices: usize = 400;
@@ -144,8 +149,14 @@ impl CoverageBoundary {
                 }
             }
 
-            // Sparse interior grid (20x20) for coverage at intermediate pitch levels
-            let grid_steps = 20_u32;
+            // Interior grid for coverage at intermediate pitch levels. It
+            // must be dense enough that every pitch slice (n_slices of
+            // them) is hit by many samples: a slice that only catches a
+            // handful of points gets a spuriously narrow or shifted yaw
+            // range, and `safe_clamp` then snaps the viewport to it
+            // (single-frame flashes / multi-frame snaps of tens of degrees
+            // on rigs with a steep tilt or 4:3 lenses).
+            let grid_steps = INTERIOR_GRID_STEPS;
             for ix in 0..=grid_steps {
                 let nx = margin + (1.0 - 2.0 * margin) * (ix as f32 / grid_steps as f32);
                 for iy in 0..=grid_steps {
